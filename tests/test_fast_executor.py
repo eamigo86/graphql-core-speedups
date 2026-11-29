@@ -23,6 +23,7 @@ from graphql import (
     parse,
 )
 from graphql.execution.incremental.incremental_executor import IncrementalExecutor
+from graphql.execution.middleware import MiddlewareManager
 from graphql_core_speedups import FastExecutor
 
 from bench import large_response, small_query
@@ -131,6 +132,18 @@ def make_schema(sdl: str = SDL, *, shades: bool = False) -> GraphQLSchema:
     return schema
 
 
+def errors_of(result: ExecutionResult) -> list[tuple[Any, ...]]:
+    """Describe the errors of a result, in order, down to the original exception type.
+
+    Args:
+        result: The execution result.
+
+    Returns:
+        One ``(message, path, locations, original error type)`` tuple per error.
+    """
+    return [(e.message, e.path, e.locations, type(e.original_error)) for e in result.errors or []]
+
+
 def run(
     schema: GraphQLSchema,
     query: str | DocumentNode,
@@ -157,6 +170,7 @@ def run(
         *args, variable_values=variables, executor_class=FastExecutor, **kwargs
     )
     assert fast.formatted == plain.formatted
+    assert errors_of(fast) == errors_of(plain)
     return fast
 
 
@@ -182,6 +196,34 @@ def count_field_executions(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
     monkeypatch.setattr(IncrementalExecutor, "execute_field", spy)
     return calls
+
+
+def run_counting(
+    schema: GraphQLSchema,
+    query: str,
+    root: object,
+    monkeypatch: pytest.MonkeyPatch,
+    **kwargs: Any,
+) -> tuple[ExecutionResult, int]:
+    """Run plainly, then with FastExecutor under the execute_field spy; require equal results.
+
+    Args:
+        schema: The schema.
+        query: The query text.
+        root: The root value.
+        monkeypatch: The pytest monkeypatch fixture.
+        **kwargs: Extra arguments for ``execute_sync``.
+
+    Returns:
+        The FastExecutor result and the number of fields graphql-core itself executed in it.
+    """
+    document = parse(query)
+    plain = graphql.execute_sync(schema, document, root, **kwargs)
+    calls = count_field_executions(monkeypatch)
+    fast = graphql.execute_sync(schema, document, root, executor_class=FastExecutor, **kwargs)
+    assert fast.formatted == plain.formatted
+    assert errors_of(fast) == errors_of(plain)
+    return fast, calls[0]
 
 
 def capture_executors(monkeypatch: pytest.MonkeyPatch) -> list[FastExecutor]:
@@ -648,3 +690,324 @@ def test_same_document_is_analysed_per_schema(monkeypatch: pytest.MonkeyPatch) -
     run(make_schema(), document, TREE)
     run(custom_resolver_schema(), document, TREE)
     assert [has_core_hooks(e) for e in created] == [False, True]
+
+
+class Tally:
+    """Source that logs every attribute read; a value may be an exception *class* to raise."""
+
+    def __init__(self, log: list[str], **values: object) -> None:
+        """Store the log and the attribute values.
+
+        Args:
+            log: Where the names of the attributes read are appended.
+            **values: The attribute values; an exception class is raised on read.
+        """
+        self._log = log
+        self._values = values
+
+    def __getattr__(self, name: str) -> Any:
+        """Log a read of ``name``, then return (or raise) its value.
+
+        Args:
+            name: The attribute name.
+
+        Returns:
+            The stored value.
+
+        Raises:
+            AttributeError: If there is no such value (also for private names).
+        """
+        if name.startswith("_") or name not in self._values:
+            raise AttributeError(name)
+        self._log.append(name)
+        value = self._values[name]
+        if isinstance(value, type) and issubclass(value, BaseException):
+            raise value("boom")
+        return value
+
+
+def run_logged(
+    schema: GraphQLSchema, query: str, build: Callable[[list[str]], object], **kwargs: Any
+) -> tuple[ExecutionResult, list[str]]:
+    """Execute plainly and with FastExecutor on fresh data; require equal results and reads.
+
+    Args:
+        schema: The schema.
+        query: The query text.
+        build: Builds the root value, given the read log to record into.
+        **kwargs: Extra arguments for ``execute_sync``.
+
+    Returns:
+        The FastExecutor result and its read log.
+    """
+    document = parse(query)
+    plain_log: list[str] = []
+    fast_log: list[str] = []
+    plain = graphql.execute_sync(schema, document, build(plain_log), **kwargs)
+    fast = graphql.execute_sync(
+        schema, document, build(fast_log), executor_class=FastExecutor, **kwargs
+    )
+    assert fast.formatted == plain.formatted
+    assert errors_of(fast) == errors_of(plain)
+    assert fast_log == plain_log
+    return fast, fast_log
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"nn": None},
+        {"nn": "x", "i": "abc"},
+        {"nn": "x", "s": ValueError},
+        {"nn": "x", "s": ValueError("returned")},
+        {"nn": "x", "f": float("nan")},
+    ],
+    ids=["non-null-none", "bad-leaf", "raising-property", "exception-value", "bad-float"],
+)
+def test_attribute_is_read_once_when_a_later_field_errors(bad: dict[str, object]) -> None:
+    """Native error handling never re-reads: reads equal graphql-core's, in the same order."""
+    query = "{ nodes { nn s i f b } nnnodes { nn s i f } }"
+    result, log = run_logged(
+        make_schema(),
+        query,
+        lambda lg: {
+            "nodes": [Tally(lg, **bad), Tally(lg, nn="ok", s="s")],
+            "nnnodes": [Tally(lg, nn="ok", s="s", i=1, f=1.5)],
+        },
+    )
+    assert result.errors
+    assert log.count("nn") == 3  # once per item that reached it, never replayed
+
+
+def test_errors_deep_in_a_native_subtree_stay_native(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Below the root field graphql-core runs nothing; errors reach the right nullable parent."""
+    query = "{ node { s node { nodes { nn s } nnnodes { nn } } } other: nodes { s } }"
+    tree = {
+        "node": {
+            "s": "a",
+            "node": {"nodes": [{"nn": "x", "s": 1}, {"nn": None, "s": "lost"}], "nnnodes": [{}]},
+        },
+        "nodes": None,
+    }
+    fast, executed = run_counting(make_schema(), query, tree, monkeypatch)
+    assert executed == 2  # node and other (nodes) only
+    # nnnodes[0].nn is null in a non-null slot: the whole inner `node` nulls out.
+    assert fast.data == {"node": {"s": "a", "node": None}, "other": None}
+
+
+NESTED_SDL = """
+type Cell { v: Int! w: String }
+type Query { grid: [[Cell!]]! rows: [[Cell]] strict: [[Cell!]!] }
+"""
+
+
+@pytest.mark.parametrize("field", ["grid", "rows", "strict"])
+def test_nested_lists_with_non_null_items(field: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Errors in non-null items of nested lists null the right list and keep the rest."""
+    schema = build_schema(NESTED_SDL)
+    root = {
+        field: [[{"v": 1}, {"v": None}, {"v": 3}], [{"v": 4, "w": 5}], None, [None]],
+    }
+    query = f"{{ {field} {{ v w }} }}"
+    fast, executed = run_counting(schema, query, root, monkeypatch)
+    assert executed == 1
+    assert fast.errors
+
+
+def test_error_order_across_siblings_and_propagation_stops_later_siblings() -> None:
+    """Errors keep graphql-core's order; fields after a propagating error are not read."""
+    query = (
+        "{ a: node { nn s } b: node { s nn } c: nodes { nn s } d: nnnodes { nn s } e: node { s } }"
+    )
+    result, log = run_logged(
+        make_schema(),
+        query,
+        lambda lg: {
+            "node": Tally(lg, nn=None, s=TypeError),
+            "nodes": [Tally(lg, nn=None, s="s"), Tally(lg, nn=KeyError)],
+            "nnnodes": [Tally(lg, nn=None, s="never")],
+        },
+    )
+    assert len(result.errors or []) >= 3
+    assert "never" not in log
+
+
+def test_custom_mapping_and_callable_attributes_complete_natively(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mappings that are not dicts and callable attributes need no graphql-core field execution."""
+    seen: list[str] = []
+
+    def where(info: GraphQLResolveInfo[Any]) -> str:
+        """Return the response path and parent type, as the resolver sees them."""
+        seen.append(f"{'.'.join(map(str, info.path.as_list()))}@{info.parent_type.name}")
+        return info.field_name
+
+    root = {
+        "node": Frozen(s=where, node=Frozen(s=where, nodes=[Frozen(s=where), Boom()], i=where)),
+    }
+    query = "{ node { s i node { s i nodes { s i } } } }"
+    graphql.execute_sync(make_schema(), parse(query), root)
+    plain_seen, seen[:] = list(seen), []
+    _, executed = run_counting(make_schema(), query, root, monkeypatch)
+    assert executed == 1
+    assert seen[: len(plain_seen)] == plain_seen  # run_counting ran plain first, then fast
+    assert len(seen) == 2 * len(plain_seen) > 0
+
+
+def test_nested_generator_goes_through_graphql_core(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A generator below the root is completed by graphql-core; its items are native again."""
+    root = {"node": Gen(), "nodes": [Gen(), Gen()]}
+    query = "{ node { nodes { s } } nodes { nodes { s nn } } }"
+    _, executed = run_counting(make_schema(), query, root, monkeypatch)
+    assert executed == 2  # node and nodes; no field below them reaches execute_field
+
+
+def test_root_generator_still_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A generator at the root of a plan is the one abort: graphql-core completes the list."""
+    result, executed = run_counting(make_schema(), "{ nodes { s nn } }", Gen(), monkeypatch)
+    assert result.errors
+    assert executed == 1
+
+
+CUSTOM_SDL = """
+scalar Slug
+enum Mood { HAPPY SAD }
+type Node { slug: Slug slugs: [Slug!] must: Slug! mood: Mood moods: [Mood] node: Node }
+schema { query: Node }
+"""
+
+
+def custom_schema() -> GraphQLSchema:
+    """Build a schema with a custom scalar and an enum that overrides coerce_output_value.
+
+    Returns:
+        The schema; ``Slug`` upper-cases strings, returns None for True and raises otherwise.
+    """
+    schema = build_schema(CUSTOM_SDL)
+
+    def slug(value: Any) -> Any:
+        """Upper-case strings, return None for True, raise for the rest."""
+        if isinstance(value, str):
+            return value.upper()
+        if value is True:
+            return None
+        raise ValueError("bad slug")
+
+    def mood(value: Any) -> Any:
+        """Accept 'happy' in any case; raise otherwise."""
+        if isinstance(value, str) and value.upper() == "HAPPY":
+            return "HAPPY"
+        raise ValueError("bad mood")
+
+    schema.type_map["Slug"].coerce_output_value = slug  # type: ignore[attr-defined]
+    schema.type_map["Mood"].coerce_output_value = mood  # type: ignore[attr-defined]
+    return schema
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"slug": "a", "slugs": ["b", "c"], "must": "d", "mood": "happy", "moods": ["happy", None]},
+        {"slug": True, "slugs": ["b", True], "must": "d", "mood": "sad", "moods": ["sad", "HAPPY"]},
+        {"slug": 7, "slugs": [1], "must": True, "mood": 3, "moods": [3]},
+        {"must": None},
+        {"must": "m", "node": {"must": 5, "slug": "x"}},
+    ],
+)
+def test_custom_scalars_and_overriding_enums_are_native(
+    node: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Custom scalars and enums with their own coerce_output_value stay below one execute_field."""
+    query = "{ node { slug slugs must mood moods node { must slug } } }"
+    root = {"node": node}
+    _, executed = run_counting(custom_schema(), query, root, monkeypatch)
+    assert executed == 1
+
+
+def test_empty_middleware_manager_is_eligible(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty MiddlewareManager (and middleware=[]) is no middleware at all."""
+    created = capture_executors(monkeypatch)
+    middlewares: list[Any] = [MiddlewareManager(), []]
+    for middleware in middlewares:
+        _, executed = run_counting(
+            make_schema(), "{ node { s nodes { s } } }", TREE, monkeypatch, middleware=middleware
+        )
+        assert executed == 1
+    assert [e._fast for e in created] == [True, True]
+
+
+def test_subclass_overriding_a_skipped_method_is_not_eligible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Overriding execute_field must not be bypassed: the native path is off, results match."""
+    seen: list[str] = []
+
+    class Mine(FastExecutor):
+        """A subclass that observes every field execution."""
+
+        def execute_field(
+            self, parent_type: Any, source: Any, fdl: Any, path: Any, context: Any
+        ) -> Any:
+            """Record the field and delegate."""
+            seen.append(path.key)
+            return super().execute_field(parent_type, source, fdl, path, context)
+
+    created = capture_executors(monkeypatch)
+    document = parse("{ node { s } }")
+    plain = graphql.execute_sync(make_schema(), document, TREE)
+    mine = graphql.execute_sync(make_schema(), document, TREE, executor_class=Mine)
+    assert mine.formatted == plain.formatted
+    assert [type(e) for e in created] == [Mine]
+    assert not created[0]._fast
+    assert seen == ["node", "s"]
+
+
+def test_subclass_overriding_build_resolve_info_stays_eligible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """build_resolve_info may be overridden: native calls it, so callables get that info."""
+    seen: list[str] = []
+
+    class Mine(FastExecutor):
+        """A subclass that tags every resolve info it builds."""
+
+        def build_resolve_info(self, *args: Any) -> GraphQLResolveInfo[Any]:
+            """Build the info and note which field it is for."""
+            info = super().build_resolve_info(*args)
+            seen.append(info.field_name)
+            return info
+
+    created = capture_executors(monkeypatch)
+    root = {"node": {"i": lambda info: len(info.field_name) + 100, "node": Boom()}}
+    query = "{ node { i node { i } } }"
+    plain = graphql.execute_sync(make_schema(), parse(query), root)
+    calls = count_field_executions(monkeypatch)
+    mine = graphql.execute_sync(make_schema(), parse(query), root, executor_class=Mine)
+    assert mine.formatted == plain.formatted
+    assert created[0]._fast
+    assert "i" in seen
+    assert calls == [1]  # the root field only: everything below was native
+
+
+def test_keyboard_interrupt_propagates_untouched() -> None:
+    """A BaseException that is not an Exception leaves execute_sync, plain or fast."""
+    query = parse("{ node { nn s } }")
+
+    class Interrupting(Obj):
+        """Source whose ``nn`` property interrupts."""
+
+        @property
+        def nn(self) -> str:
+            """Raise KeyboardInterrupt.
+
+            Raises:
+                KeyboardInterrupt: Always.
+            """
+            raise KeyboardInterrupt
+
+    for executor_class in (None, FastExecutor):
+        with pytest.raises(KeyboardInterrupt):
+            graphql.execute_sync(
+                make_schema(), query, {"node": Interrupting()}, executor_class=executor_class
+            )

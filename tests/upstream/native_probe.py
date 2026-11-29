@@ -15,7 +15,8 @@ class Counters:
 
     executors: int = 0
     eligible_executors: int = 0
-    native_completions: int = 0
+    native_completions: int = 0  # every call that did not abort, including those that raised
+    raises: int = 0  # the subset of completions that ended in an exception for graphql-core
     aborts: int = 0
 
 
@@ -34,16 +35,24 @@ class _CountingPlan:
         """
         self._real = real
 
-    def complete(self, value: Any) -> Any:
-        """Complete ``value`` natively and count the outcome.
+    def complete(self, *args: Any) -> Any:
+        """Complete a value natively and count the outcome.
 
         Args:
-            value: The resolved value.
+            *args: The arguments of ``Plan.complete``.
 
         Returns:
             The native result, or ``ABORT``.
+
+        Raises:
+            BaseException: Whatever the native walk propagates.
         """
-        result = self._real.complete(value)
+        try:
+            result = self._real.complete(*args)
+        except BaseException:
+            COUNTERS.native_completions += 1
+            COUNTERS.raises += 1
+            raise
         if result is executor.ABORT:
             COUNTERS.aborts += 1
         else:

@@ -4,16 +4,17 @@ mod spec;
 mod walk;
 
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyList, PyTuple};
 
-use crate::spec::Node;
-use crate::walk::{Stop, Walk};
+use crate::spec::{Kind, Node};
+use crate::walk::Walk;
 
 /// A compiled completion plan for one field: its return type and its selection set.
 ///
-/// `complete` walks a resolved value the way graphql-core's `complete_value` would on the
-/// happy path. Whatever the walk does not handle makes it return the `abort` object it was
-/// built with, and the caller replays that value with graphql-core itself.
+/// `complete` walks a resolved value the way graphql-core's `complete_value` would. The hot
+/// path stays native; every cold path (errors, nulls in non-null slots, non-list iterables,
+/// scalars off their fast path) is handed to the executor's own graphql-core methods with the
+/// value already read, so results, errors, paths and null propagation are graphql-core's.
 #[pyclass(frozen, module = "graphql_core_speedups._native")]
 pub struct Plan {
     root: Node,
@@ -27,7 +28,7 @@ impl Plan {
     /// Build a plan from the nested-tuple `spec` and the Python objects the walk compares with.
     ///
     /// `undefined` is graphql-core's `Undefined`, `mapping` is `collections.abc.Mapping` and
-    /// `abort` is the sentinel `complete` returns when it gives up.
+    /// `abort` is the sentinel `complete` returns for a root list that is not a list or tuple.
     #[new]
     fn new(
         spec: &Bound<'_, PyTuple>,
@@ -43,14 +44,27 @@ impl Plan {
         })
     }
 
-    /// Complete `value`, returning the response value or the abort sentinel.
-    fn complete<'py>(&self, py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
-        let mut walk = Walk::new(py, &self.undefined, &self.mapping);
-        match walk.complete(&self.root, value) {
-            Ok(done) => Ok(done.unbind()),
-            Err(Stop::Abort) => Ok(self.abort.clone_ref(py)),
-            Err(Stop::Raise(err)) => Err(err),
+    /// Complete `value`, the resolved value of the field whose resolve info, response path and
+    /// field-details list are `info`, `path` and `fdl`, with `executor`'s graphql-core methods.
+    ///
+    /// Returns the response value, raises what graphql-core would propagate, or returns the
+    /// abort sentinel when the root is a list and `value` is not an exact list or tuple.
+    fn complete<'py>(
+        &self,
+        py: Python<'py>,
+        value: &Bound<'py, PyAny>,
+        executor: &Bound<'py, PyAny>,
+        info: &Bound<'py, PyAny>,
+        path: &Bound<'py, PyAny>,
+        fdl: &Bound<'py, PyAny>,
+    ) -> PyResult<Py<PyAny>> {
+        if matches!(self.root.kind, Kind::List(_))
+            && !(value.is_exact_instance_of::<PyList>() || value.is_exact_instance_of::<PyTuple>())
+        {
+            return Ok(self.abort.clone_ref(py));
         }
+        let mut walk = Walk::new(py, &self.undefined, &self.mapping, executor, info, path, fdl);
+        Ok(walk.complete(&self.root, value)?.unbind())
     }
 }
 

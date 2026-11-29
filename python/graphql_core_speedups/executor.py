@@ -55,7 +55,7 @@ except ImportError as exc:  # pragma: no cover - exercised in a subprocess test
     )
 
 ABORT = object()
-"""Returned by ``Plan.complete`` when the native walk cannot handle a value."""
+"""Returned by ``Plan.complete`` for a root list that is not an exact list or tuple."""
 
 _LEAF_KINDS: dict[Any, str] = {
     serialize_int: "int",
@@ -64,6 +64,20 @@ _LEAF_KINDS: dict[Any, str] = {
     serialize_boolean: "boolean",
     serialize_id: "id",
 }
+# graphql-core methods the native path skips or caches across executors: a subclass overriding
+# one of them must see every call, so it gets no native path (build_resolve_info and
+# handle_field_error are called through the executor, so overriding them is fine).
+_SKIPPED_METHODS = (
+    "execute_fields",
+    "execute_field",
+    "complete_value",
+    "complete_leaf_value",
+    "complete_list_item_value",
+    "complete_iterable_value",
+    "collect_and_execute_subfields",
+    "execute_collected_subfields",
+    "collect_subfields",
+)
 _MAX_GLOBAL_PLANS = 4096
 # ponytail: the has-plan walk stops after this many field sites and assumes plans exist, so
 # a huge operation keeps the hook (correct, slower); raise it if real operations hit it.
@@ -123,6 +137,25 @@ def _document_is_static(operation: Node, fragments: Mapping[str, FragmentDefinit
     return result
 
 
+_override_cache: dict[type, bool] = {}
+
+
+def _overrides_skipped(cls: type) -> bool:
+    """Tell whether an executor class overrides a method the native path skips.
+
+    Args:
+        cls: The executor class.
+
+    Returns:
+        True if any of ``_SKIPPED_METHODS`` differs from ``IncrementalExecutor``'s.
+    """
+    if cls not in _override_cache:
+        _override_cache[cls] = any(
+            getattr(cls, n) is not getattr(IncrementalExecutor, n) for n in _SKIPPED_METHODS
+        )
+    return _override_cache[cls]
+
+
 # graphql-core's own methods, called through these aliases instead of ``super()``.
 _complete_object_value = IncrementalExecutor.complete_object_value
 _complete_list_value = IncrementalExecutor.complete_list_value
@@ -131,12 +164,15 @@ _complete_list_value = IncrementalExecutor.complete_list_value
 class FastExecutor(IncrementalExecutor):
     """An ``IncrementalExecutor`` that completes plain subtrees natively.
 
-    Anything the native walk does not handle is replayed by graphql-core itself, so
-    results, errors and null propagation are those of the stock executor.
+    The native walk completes the hot path itself and calls graphql-core's own methods, with
+    the value already read, for every cold path (errors, nulls in non-null slots, other
+    iterables, scalars off their fast path), so results, errors, paths and null propagation
+    are those of the stock executor and nothing is read twice.
 
     The native path hooks ``complete_object_value`` and ``complete_list_value``. An executor
     that cannot use it (async, middleware, custom field resolver, abort signal, non-static
-    document) or whose operation has no native plan anywhere is turned into a
+    document, a class overriding a method the native path skips) or whose operation has no
+    native plan anywhere is turned into a
     ``_FallbackExecutor``, whose methods are graphql-core's own, so it pays no override cost.
     Only exact ``FastExecutor`` instances are swapped: a user subclass keeps the hook, because
     its own overrides must not be bypassed, and the hook then checks ``_fast`` itself.
@@ -155,7 +191,8 @@ class FastExecutor(IncrementalExecutor):
         self._fast = (
             _native is not None
             and self.is_awaitable is assume_not_awaitable
-            and self.middleware_manager is None
+            and (self.middleware_manager is None or not self.middleware_manager.middlewares)
+            and not _overrides_skipped(type(self))
             and self.field_resolver is default_field_resolver
             and self.abort_signal is None
             and _document_is_static(self.operation, self.fragment_definitions)
@@ -279,7 +316,7 @@ class FastExecutor(IncrementalExecutor):
                 entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
             )
             if plan is not None:
-                completed = plan.complete(result)
+                completed = plan.complete(result, self, info, path, field_details_list)
                 if completed is not ABORT:
                     return completed  # type: ignore[no-any-return]
         return _complete_object_value(
@@ -316,7 +353,7 @@ class FastExecutor(IncrementalExecutor):
                 entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
             )
             if plan is not None:
-                completed = plan.complete(result)
+                completed = plan.complete(result, self, info, path, field_details_list)
                 if completed is not ABORT:
                     return completed  # type: ignore[no-any-return]
         return _complete_list_value(
@@ -352,43 +389,56 @@ class FastExecutor(IncrementalExecutor):
         return _native.Plan(spec, Undefined, Mapping, ABORT)
 
     def _spec(self, type_: GraphQLOutputType, fdl: FieldDetailsList) -> tuple[Any, ...] | None:
-        """Describe a type and its selection as nested tuples, or None if not eligible."""
+        """Describe a type and its selection as nested tuples, or None if not eligible.
+
+        Every node carries its GraphQL type (``NonNull`` included), which the walk hands to
+        graphql-core on cold paths.
+        """
         nullable = not is_non_null_type(type_)
         named: Any = type_ if nullable else type_.of_type  # type: ignore[union-attr]
         if is_list_type(named):
             inner = self._spec(named.of_type, fdl)
-            return None if inner is None else ("list", nullable, inner)
+            return None if inner is None else ("list", nullable, type_, inner)
         if is_object_type(named):
-            return self._object_spec(named, nullable, fdl)
+            return self._object_spec(named, nullable, type_, fdl)
         if is_scalar_type(named):
-            kind = _LEAF_KINDS.get(named.coerce_output_value)
-            return None if kind is None else ("leaf", nullable, kind, named.coerce_output_value)
-        if (
-            is_enum_type(named)
-            and getattr(named.coerce_output_value, "__func__", None)
-            is GraphQLEnumType.coerce_output_value
-        ):
-            return ("enum", nullable, named._value_lookup)
+            # None: no fast path (custom scalar), completed by complete_leaf_value.
+            return ("leaf", nullable, type_, named, _LEAF_KINDS.get(named.coerce_output_value))
+        if is_enum_type(named):
+            plain = (
+                getattr(named.coerce_output_value, "__func__", None)
+                is GraphQLEnumType.coerce_output_value
+            )
+            return ("leaf", nullable, type_, named, named._value_lookup if plain else None)
         return None
 
     def _object_spec(
-        self, type_: GraphQLObjectType, nullable: bool, fdl: FieldDetailsList
+        self,
+        object_type: GraphQLObjectType,
+        nullable: bool,
+        type_: GraphQLOutputType,
+        fdl: FieldDetailsList,
     ) -> tuple[Any, ...] | None:
-        """Describe an object selection, or None if any field needs graphql-core."""
-        if type_.is_type_of is not None:
+        """Describe an object selection, or None if any field needs graphql-core.
+
+        Each field is ``(response key, name, node, field definition, parent type, fdl, nodes)``.
+        """
+        if object_type.is_type_of is not None:
             return None
-        grouped, new_defer_usages, forbidden = self.collect_subfields(type_, fdl)
+        grouped, new_defer_usages, forbidden = self.collect_subfields(object_type, fdl)
         if new_defer_usages or forbidden:
             return None
-        fields = []
+        fields: list[tuple[Any, ...]] = []
         for response_name, group in grouped.items():
             if any(d.defer_usage or d.fragment_variable_values or d.node.arguments for d in group):
                 return None
             name = group[0].node.name.value
+            nodes = tuple(d.node for d in group)
             if name == "__typename":
-                fields.append((response_name, name, ("const", type_.name)))
+                const = ("const", object_type.name)
+                fields.append((response_name, name, const, None, object_type, group, nodes))
                 continue
-            field_def = None if name.startswith("__") else self.schema.get_field(type_, name)
+            field_def = None if name.startswith("__") else self.schema.get_field(object_type, name)
             # An explicit default_field_resolver (django-graphex compiles plain fields that
             # way) is what graphql-core runs for resolve=None too, so both are native.
             resolve = field_def.resolve if field_def is not None else None
@@ -397,8 +447,8 @@ class FastExecutor(IncrementalExecutor):
             sub = self._spec(field_def.type, group)
             if sub is None:
                 return None
-            fields.append((response_name, name, sub))
-        return ("object", nullable, tuple(fields))
+            fields.append((response_name, name, sub, field_def, object_type, group, nodes))
+        return ("object", nullable, type_, tuple(fields))
 
 
 class _FallbackExecutor(FastExecutor):

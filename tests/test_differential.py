@@ -3,7 +3,8 @@
 Hypothesis draws the nullability of every schema slot, a plain *description* of the data (about
 80 % valid values, 20 % invalid or edge ones) and a query. ``materialize`` turns the description
 into fresh Python objects for each executor, so generators and call-counting resolvers are never
-shared between the two runs.
+shared between the two runs. Every attribute and ``Mapping.get`` read of a described object is
+logged, so the two runs must also read exactly the same things in the same order.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import make_dataclass
 from decimal import Decimal
 from functools import cache, lru_cache
@@ -66,11 +67,12 @@ ALIASED = (
 DOCS = [parse(q) for q in (large_response.QUERY, small_query.QUERY, ALIASED)]
 
 
-def sdl_for(flags: tuple[bool, ...]) -> str:
+def sdl_for(flags: tuple[bool, ...], custom: bool = False) -> str:
     """Build the schema SDL; each flag makes the next slot (list item, list, field) non-null.
 
     Args:
         flags: One flag per slot, in ``SHAPE`` order.
+        custom: Whether ``Partner.name`` is the custom scalar ``Slug``.
 
     Returns:
         The SDL text.
@@ -82,22 +84,48 @@ def sdl_for(flags: tuple[bool, ...]) -> str:
         for fname, ftype in fields:
             if ftype.startswith("["):
                 ftype = f"[{ftype[1:-1]}{'!' if next(nn) else ''}]"
+            if custom and (tname, fname) == ("Partner", "name"):
+                ftype = "Slug"
             body.append(f"{fname}: {ftype}{'!' if next(nn) else ''}")
         types.append(f"type {tname} {{ {' '.join(body)} }}")
-    return "enum PetType { DOG CAT BIRD }\n" + "\n".join(types)
+    return "scalar Slug\nenum PetType { DOG CAT BIRD }\n" + "\n".join(types)
+
+
+def _slug(value: Any) -> Any:
+    """Coerce a ``Slug``: upper-case strings, return None for True, raise for anything else."""
+    if isinstance(value, str):
+        return value.upper()
+    if value is True:
+        return None
+    raise ValueError("not a slug")
+
+
+def _pet_type(value: Any) -> Any:
+    """Coerce a ``PetType`` the way the stock enum would, for strings only."""
+    if value in PET_TYPES:
+        return value
+    if value == 3:
+        return None
+    raise ValueError("not a pet type")
 
 
 @lru_cache(maxsize=512)
-def schema_for(sdl: str) -> GraphQLSchema:
-    """Build (once per distinct SDL) the schema.
+def schema_for(sdl: str, custom: bool = False) -> GraphQLSchema:
+    """Build (once per distinct SDL and flavour) the schema.
 
     Args:
         sdl: The SDL text.
+        custom: Whether ``Slug`` and ``PetType`` get their own ``coerce_output_value``, which
+            makes them generic native leaves instead of the built-in fast paths.
 
     Returns:
         The schema.
     """
-    return build_schema(sdl)
+    schema = build_schema(sdl)
+    if custom:
+        schema.type_map["Slug"].coerce_output_value = _slug  # type: ignore[attr-defined]
+        schema.type_map["PetType"].coerce_output_value = _pet_type  # type: ignore[attr-defined]
+    return schema
 
 
 # --- data descriptions ---------------------------------------------------------------------------
@@ -154,17 +182,31 @@ def _value(ftype: str, bad: bool) -> st.SearchStrategy[Desc]:
 
 
 @cache
-def _source(tname: str, bad: bool) -> st.SearchStrategy[Desc]:
-    """Strategy for an object source: dataclass, dict or namespace, or an invalid source."""
+def _object(tname: str, bad: bool) -> st.SearchStrategy[Desc]:
+    """Strategy for a valid object source (dataclass, dict, namespace or Mapping).
+
+    Args:
+        tname: The object type name.
+        bad: Whether its field values (and missing fields) may be invalid or edge cases.
+
+    Returns:
+        The strategy.
+    """
     names = [f for f, _ in SHAPE[tname]]
     drops: st.SearchStrategy[frozenset[str]] = st.just(frozenset())
     if bad:
         missing = st.frozensets(st.sampled_from(names), min_size=1, max_size=2)
         drops = st.one_of(drops, drops, drops, missing)
     fields = st.fixed_dictionaries({f: _value(t, bad) for f, t in SHAPE[tname]})
-    good = st.tuples(st.sampled_from(("dataclass", "dict", "ns")), fields, drops).map(
+    return st.tuples(st.sampled_from(("dataclass", "dict", "ns", "map")), fields, drops).map(
         lambda t: ("obj", tname, *t)
     )
+
+
+@cache
+def _source(tname: str, bad: bool) -> st.SearchStrategy[Desc]:
+    """Strategy for an object source: a valid object or, when ``bad``, an invalid source."""
+    good = _object(tname, bad)
     if not bad:
         return good
     invalid = st.one_of(_NONE, _lit(st.sampled_from([5, "x"])), _EXC)
@@ -183,10 +225,78 @@ def _seq(tname: str, bad: bool) -> st.SearchStrategy[Desc]:
     return st.one_of(good, good, good, good, _NONE, _lit(st.just("abc")))
 
 
-# One example in three is clean, so native-complete runs are common even with many slots.
-ROOTS = st.one_of(_source("Query", False), _source("Query", True), _source("Query", True))
+# One example in three is clean, so native-complete runs are common even with many slots. The
+# root value itself is always a valid object: an invalid root only exercises graphql-core.
+ROOTS = st.one_of(_object("Query", False), _object("Query", True), _object("Query", True))
 
-_CLASSES = {t: make_dataclass(t, [f for f, _ in fs]) for t, fs in SHAPE.items()}
+_FIELD_NAMES = frozenset(f for fs in SHAPE.values() for f, _ in fs)
+
+
+class _Logged:
+    """Mixin that records every read of a schema field name into ``_log``."""
+
+    _log: list[str]
+    _label: str
+
+    def __getattribute__(self, name: str) -> Any:
+        """Log the read of a field attribute, then perform it.
+
+        Args:
+            name: The attribute name.
+
+        Returns:
+            The attribute value.
+        """
+        if name in _FIELD_NAMES:
+            label = object.__getattribute__(self, "_label")
+            object.__getattribute__(self, "_log").append(f"read {label}.{name}")
+        return object.__getattribute__(self, name)
+
+
+class _Ns(_Logged, SimpleNamespace):
+    """A logged ``SimpleNamespace``."""
+
+
+class _Map(Mapping[str, Any]):
+    """A logged ``Mapping`` that is not a dict; ``get`` is what graphql-core calls."""
+
+    def __init__(self, data: dict[str, Any], log: list[str], label: str) -> None:
+        """Store the data and where to log.
+
+        Args:
+            data: The mapping content.
+            log: The read log.
+            label: The position of this object in the description.
+        """
+        self._data, self._log, self._label = data, log, label
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """Log the read, then look the key up.
+
+        Args:
+            key: The key.
+            default: Returned when the key is missing.
+
+        Returns:
+            The stored value or ``default``.
+        """
+        self._log.append(f"read {self._label}.{key}")
+        return self._data.get(key, default)
+
+    def __getitem__(self, key: str) -> Any:
+        """Return the item for ``key``."""
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        """Iterate over the keys."""
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        """Return the number of items."""
+        return len(self._data)
+
+
+_CLASSES = {t: make_dataclass(t, [f for f, _ in fs], bases=(_Logged,)) for t, fs in SHAPE.items()}
 
 
 def materialize(description: Desc) -> tuple[Any, list[str]]:
@@ -196,13 +306,14 @@ def materialize(description: Desc) -> tuple[Any, list[str]]:
         description: A description drawn by the strategies above.
 
     Returns:
-        The object and the list that records the response path of every callable invocation.
+        The object and the log that records every attribute or ``Mapping.get`` read of an
+        object and the response path of every callable invocation, in order.
     """
-    calls: list[str] = []
-    return _build(description, calls), calls
+    log: list[str] = []
+    return _build(description, log, "root"), log
 
 
-def _build(d: Desc, calls: list[str]) -> Any:
+def _build(d: Desc, log: list[str], label: str) -> Any:
     """Recursive worker of ``materialize``."""
     tag = d[0]
     if tag == "lit":
@@ -213,18 +324,23 @@ def _build(d: Desc, calls: list[str]) -> Any:
 
         def resolve(info: GraphQLResolveInfo[Any], **_: Any) -> Any:
             """Record the call, then return the described value."""
-            calls.append(".".join(map(str, info.path.as_list())))
-            return _build(d[1], calls)
+            log.append("call " + ".".join(map(str, info.path.as_list())))
+            return _build(d[1], log, label)
 
         return resolve
     if tag == "seq":
-        built = [_build(i, calls) for i in d[2]]
-        return {"list": built, "tuple": tuple(built), "gen": (x for x in built)}[d[1]]
+        items = [_build(i, log, f"{label}[{n}]") for n, i in enumerate(d[2])]
+        return {"list": items, "tuple": tuple(items), "gen": (x for x in items)}[d[1]]
     _, tname, style, fields, drops = d
-    if style == "dataclass":
-        return _CLASSES[tname](**{k: _build(v, calls) for k, v in fields.items()})
-    values = {k: _build(v, calls) for k, v in fields.items() if k not in drops}
-    return values if style == "dict" else SimpleNamespace(**values)
+    built = {k: _build(v, log, f"{label}.{k}") for k, v in fields.items()}
+    values = {k: v for k, v in built.items() if k not in drops}
+    if style == "dict":
+        return values
+    if style == "map":
+        return _Map(values, log, label)
+    obj = _CLASSES[tname](**built) if style == "dataclass" else _Ns(**values)
+    obj._log, obj._label = log, label
+    return obj
 
 
 def _valid_root() -> Desc:
@@ -260,31 +376,38 @@ def native_counters() -> Iterator[None]:
 
 
 def _run(schema: GraphQLSchema, doc_index: int, root: Desc, fast: bool) -> tuple[Any, list[str]]:
-    """Execute one query on freshly built data; return the formatted result and call log."""
-    value, calls = materialize(root)
+    """Execute one query on freshly built data; return the formatted result and read log."""
+    value, log = materialize(root)
     executor_class = FastExecutor if fast else None
     result = execute_sync(schema, DOCS[doc_index], value, executor_class=executor_class)
-    return result.formatted, calls
+    return result.formatted, log
 
 
-@example(flags=ALL_NON_NULL, doc_index=0, root=_valid_root())
-@example(flags=ALL_NON_NULL, doc_index=1, root=_valid_root())
-@example(flags=ALL_NON_NULL, doc_index=2, root=_valid_root())
+@example(flags=ALL_NON_NULL, doc_index=0, root=_valid_root(), custom=False)
+@example(flags=ALL_NON_NULL, doc_index=1, root=_valid_root(), custom=True)
+@example(flags=ALL_NON_NULL, doc_index=2, root=_valid_root(), custom=False)
 @given(
     flags=st.tuples(*[st.booleans()] * N_FLAGS),
     doc_index=st.integers(0, len(DOCS) - 1),
     root=ROOTS,
+    custom=st.booleans(),
 )
-def test_fast_matches_plain(flags: tuple[bool, ...], doc_index: int, root: Desc) -> None:
-    """The formatted result, its key order and the resolver call log are identical."""
-    schema = schema_for(sdl_for(flags))
-    plain, plain_calls = _run(schema, doc_index, root, fast=False)
+def test_fast_matches_plain(
+    flags: tuple[bool, ...], doc_index: int, root: Desc, custom: bool
+) -> None:
+    """The formatted result, its key order and the read and resolver-call log are identical."""
+    schema = schema_for(sdl_for(flags, custom), custom)
+    plain, plain_log = _run(schema, doc_index, root, fast=False)
     before = native_probe.snapshot()
-    fast, fast_calls = _run(schema, doc_index, root, fast=True)
+    fast, fast_log = _run(schema, doc_index, root, fast=True)
     after = native_probe.snapshot()
     done = after["native_completions"] - before["native_completions"]
     aborted = after["aborts"] - before["aborts"]
     event("fallback-only" if not done else "native-partial" if aborted else "native-complete")
+    if native_probe.snapshot()["raises"] - before["raises"]:
+        event("native-error-propagated")
+    if done and "errors" in fast:
+        event("native-with-errors")
     assert fast == plain
     assert json.dumps(fast) == json.dumps(plain)
-    assert fast_calls == plain_calls
+    assert fast_log == plain_log

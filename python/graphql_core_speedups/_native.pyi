@@ -11,5 +11,11 @@ class Plan:
         self, spec: tuple[Any, ...], undefined: object, mapping: type, abort: object
     ) -> None:
         """Build a plan from the nested-tuple spec and the Python objects it needs."""
-    def complete(self, value: object) -> object:
-        """Return the completed value, or the ``abort`` object when it cannot be handled."""
+    def complete(
+        self, value: object, executor: object, info: object, path: object, fdl: object
+    ) -> object:
+        """Complete ``value`` of the field described by ``info``, ``path`` and ``fdl``.
+
+        Returns the response value, raises what graphql-core would propagate, or returns the
+        ``abort`` object when the root is a list and ``value`` is not an exact list or tuple.
+        """
