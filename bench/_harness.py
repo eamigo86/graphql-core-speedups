@@ -1,0 +1,231 @@
+"""Timing harness and environment capture shared by the benchmark scripts."""
+
+from __future__ import annotations
+
+import datetime
+import importlib.metadata
+import json
+import os
+import platform
+import statistics
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import graphql
+from graphql import DocumentNode, ExecutionResult, GraphQLSchema
+
+
+@dataclass(frozen=True)
+class Case:
+    """A benchmark case: a schema, a validated document, data and a correctness check."""
+
+    name: str
+    schema: GraphQLSchema
+    document: DocumentNode
+    root_value: object
+    check: Callable[[ExecutionResult], None]
+
+    def execute(self) -> ExecutionResult:
+        """Execute the document synchronously against the root value.
+
+        Returns:
+            The execution result.
+        """
+        return graphql.execute_sync(self.schema, self.document, self.root_value)
+
+
+def make_document(schema: GraphQLSchema, source: str) -> DocumentNode:
+    """Parse and validate a query.
+
+    Args:
+        schema: The schema to validate against.
+        source: The GraphQL query text.
+
+    Returns:
+        The parsed document.
+
+    Raises:
+        ValueError: If validation reports errors.
+    """
+    document = graphql.parse(source)
+    errors = graphql.validate(schema, document)
+    if errors:
+        raise ValueError(f"invalid document: {errors}")
+    return document
+
+
+@dataclass(frozen=True)
+class Measurement:
+    """Per-call timing samples for one benchmarked callable."""
+
+    samples_s: list[float]
+    number: int
+
+    @property
+    def median_s(self) -> float:
+        """Median per-call time in seconds."""
+        return statistics.median(self.samples_s)
+
+    @property
+    def min_s(self) -> float:
+        """Minimum per-call time in seconds."""
+        return min(self.samples_s)
+
+    def _quartiles(self) -> list[float]:
+        """Return the three inclusive quartile cut points."""
+        return statistics.quantiles(self.samples_s, n=4, method="inclusive")
+
+    @property
+    def q1_s(self) -> float:
+        """First quartile in seconds."""
+        return self._quartiles()[0]
+
+    @property
+    def q3_s(self) -> float:
+        """Third quartile in seconds."""
+        return self._quartiles()[2]
+
+    @property
+    def iqr_pct(self) -> float:
+        """Interquartile range as a percentage of the median."""
+        return (self.q3_s - self.q1_s) / self.median_s * 100
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-serializable summary.
+
+        Returns:
+            Samples, calls per sample and the derived statistics.
+        """
+        return {
+            "samples_s": self.samples_s,
+            "number": self.number,
+            "median_s": self.median_s,
+            "min_s": self.min_s,
+            "q1_s": self.q1_s,
+            "q3_s": self.q3_s,
+            "iqr_pct": self.iqr_pct,
+        }
+
+
+def _sample(fn: Callable[[], object], number: int) -> float:
+    """Time ``number`` calls of ``fn`` and return the total seconds."""
+    start = time.perf_counter()
+    for _ in range(number):
+        fn()
+    return time.perf_counter() - start
+
+
+def measure(
+    fn: Callable[[], object],
+    *,
+    repeat: int = 11,
+    warmup: int = 1,
+    min_sample_s: float = 0.2,
+) -> Measurement:
+    """Measure ``fn`` with GC enabled.
+
+    Calibrates the calls per sample by doubling until one sample lasts at least
+    ``min_sample_s``, discards ``warmup`` samples, then records ``repeat`` samples.
+
+    Args:
+        fn: The callable to time.
+        repeat: Number of recorded samples.
+        warmup: Number of discarded samples.
+        min_sample_s: Minimum duration of one sample in seconds.
+
+    Returns:
+        The per-call measurement.
+    """
+    number = 1
+    while _sample(fn, number) < min_sample_s:
+        number *= 2
+    for _ in range(warmup):
+        _sample(fn, number)
+    samples = [_sample(fn, number) / number for _ in range(repeat)]
+    return Measurement(samples_s=samples, number=number)
+
+
+def _run(*cmd: str) -> str | None:
+    """Run a command and return its stripped stdout, or None on any failure."""
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip()
+
+
+def _cpu_brand() -> str | None:
+    """Return the CPU brand string for the current platform."""
+    if sys.platform == "darwin":
+        return _run("sysctl", "-n", "machdep.cpu.brand_string")
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/cpuinfo", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("model name"):
+                        return line.partition(":")[2].strip()
+        except OSError:
+            return None
+    return platform.processor() or None
+
+
+def _memory_bytes() -> int | None:
+    """Return the physical memory size in bytes."""
+    if sys.platform == "darwin":
+        out = _run("sysctl", "-n", "hw.memsize")
+        return int(out) if out and out.isdigit() else None
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def _power_source() -> str | None:
+    """Return the first line of ``pmset -g ps`` after the header (darwin only)."""
+    if sys.platform != "darwin":
+        return None
+    out = _run("pmset", "-g", "ps")
+    lines = out.splitlines() if out else []
+    return lines[1].strip() if len(lines) > 1 else None
+
+
+def _graphql_core_source() -> str:
+    """Return the VCS commit id of the installed graphql-core, or "index"."""
+    try:
+        text = importlib.metadata.distribution("graphql-core").read_text("direct_url.json")
+    except importlib.metadata.PackageNotFoundError:
+        return "index"
+    if not text:
+        return "index"
+    commit = json.loads(text).get("vcs_info", {}).get("commit_id")
+    return str(commit) if commit else "index"
+
+
+def environment() -> dict[str, object]:
+    """Describe the machine and interpreter for a benchmark run.
+
+    Returns:
+        A JSON-serializable mapping; values that cannot be determined are None.
+    """
+    return {
+        "python_version": platform.python_version(),
+        "python_implementation": platform.python_implementation(),
+        "python_compiler": platform.python_compiler(),
+        "python_sys_version": sys.version,
+        "os": platform.system(),
+        "os_release": platform.release(),
+        "macos_version": platform.mac_ver()[0] or None,
+        "machine": platform.machine(),
+        "cpu_brand": _cpu_brand(),
+        "cpu_count": os.cpu_count(),
+        "memory_bytes": _memory_bytes(),
+        "power_source": _power_source(),
+        "graphql_core_version": importlib.metadata.version("graphql-core"),
+        "graphql_core_source": _graphql_core_source(),
+        "graphql_file": graphql.__file__,
+        "timestamp_utc": datetime.datetime.now(datetime.UTC).isoformat(),
+    }
