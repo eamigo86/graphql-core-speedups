@@ -153,13 +153,15 @@ response, which any completer returning dicts still pays.
 
 - **Middleware and `field_resolver`.** Middleware wraps default resolvers too, so a plan may mark a field native
   only when the execution has no middleware and uses the default field resolver.
-- **Unverified: frameworks may hide the default resolver.** graphene and Strawberry may attach explicit
+- **Unverified here: frameworks may hide the default resolver.** graphene and Strawberry may attach explicit
   resolvers to plain attribute fields. If so, the plan never sees a "default resolver" under those frameworks.
-  Check this before claiming RFC goal "works under graphene, Strawberry…".
+  Check this before claiming RFC goal "works under graphene, Strawberry…". (This was checked in Step 4 and
+  confirmed; see [02-result](02-result.md#2-framework-reach-benchresultsframeworkstxt).)
 - **RFC citation.** It cites #143 for "maintainers want to stay pure Python", but #143 is "Test and document use
   of GraphQL-core with uvloop". The citation needs fixing; the RFC is left unchanged here.
 
 ## Next step
 
-Step 2 prototype, after review of this document: `FastExecutionContext` that intercepts `complete_value` for
-fully native subtrees, walks them in Rust, and falls back to `super()` for everything else.
+Step 2 prototype, after review of this document. It intercepts `complete_value` for fully native subtrees,
+walks them in Rust, and falls back to `super()` for everything else. graphql-core 3.3 has no `ExecutionContext`,
+so the prototype is `FastExecutor`, a subclass of `IncrementalExecutor` passed with `executor_class=`.
