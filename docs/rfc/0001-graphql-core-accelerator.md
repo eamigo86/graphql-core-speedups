@@ -6,7 +6,7 @@
 
 ## 1. Summary
 
-An optional, drop-in package that makes graphql-core execute large responses faster by moving field completion and serialization to Rust (PyO3), without changing schemas or user code. It plugs into graphql-core's custom execution context, so it works under graphene, Strawberry, Ariadne and django-graphex. Resolvers stay in Python; the gain comes from avoiding Python for the default resolvers and the per-field bookkeeping around them.
+An optional, drop-in package that makes graphql-core execute large responses faster by moving field completion and serialization to Rust (PyO3), without changing schemas or user code. It plugs into graphql-core's custom executor class (`executor_class=`), which Strawberry, Ariadne and django-graphex can pass through their own configuration. graphene is out of scope: it requires graphql-core < 3.3. Resolvers stay in Python; the gain comes from avoiding Python for the default resolvers and the per-field bookkeeping around them.
 
 ## 2. Problem
 
@@ -34,7 +34,7 @@ Parsing and validation are slow too, but production servers cache them per docum
 
 ## 4. Users and goals
 
-**Users:** teams running Python GraphQL APIs that return large or deeply nested responses (dashboards, exports, admin back-offices, data APIs), and framework authors (graphene, Strawberry, Ariadne, django-graphex) who could offer it as an extra.
+**Users:** teams running Python GraphQL APIs that return large or deeply nested responses (dashboards, exports, admin back-offices, data APIs), and framework authors (Strawberry, Ariadne, django-graphex; graphene once it supports graphql-core 3.3) who could offer it as an extra.
 
 **Goals**
 
@@ -58,6 +58,8 @@ Parsing and validation are slow too, but production servers cache them per docum
 | Small query (≤ 20 fields) | No regression (± 5 %) | > 10 % slower |
 | graphql-core execution test suite | 100 % passing with the accelerator enabled | Semantics can't be matched without rewriting most of the executor |
 | Introspection of a 10,000-type schema | ≥ 5× faster | — (nice to have) |
+| Fallback-only workload (introspection: every field has a resolver) | ≤ 5 % slower than graphql-core | > 5 % slower (release gate, added by the spike) |
+| Mixed schema (custom resolvers on some fields) | No regression (± 5 %) | > 10 % slower |
 
 All numbers measured against the latest graphql-core release, on CPython 3.12+, with a reproducible script in the repo.
 
@@ -65,50 +67,61 @@ All numbers measured against the latest graphql-core release, on CPython 3.12+, 
 
 ### 6.1 Integration point
 
-graphql-core accepts a custom `ExecutionContext` class. The package ships a subclass that delegates the hot path to Rust and falls back to the parent for anything it doesn't handle.
+graphql-core 3.3 accepts a custom executor class (`executor_class=`); its default is `IncrementalExecutor`. The package ships `FastExecutor`, a subclass that hooks object and list completion, completes plain subtrees in Rust and calls graphql-core's own methods for anything it doesn't handle. `field_details_list` (formerly `field_nodes`) is an unhashable list, so plans are keyed by identity.
 
 ```python
-from graphql import ExecutionContext
+from graphql.execution.incremental.incremental_executor import IncrementalExecutor
 
 
-class FastExecutionContext(ExecutionContext):
-    """graphql-core execution context that completes values in Rust.
+class FastExecutor(IncrementalExecutor):
+    """graphql-core executor that completes plain subtrees in Rust.
 
-    Fields handled natively: default resolvers (attribute or mapping key) and
-    leaf serialization for built-in scalars and enums. Anything else (custom
-    resolvers, custom scalars, abstract types) is resolved in Python and handed
-    back to the native completer.
+    Fields handled natively: default resolvers (attribute or mapping key) and leaf
+    serialization (built-in scalars and plain enums natively, other leaves through
+    graphql-core's ``complete_leaf_value``). Fields with custom resolvers are resolved by
+    graphql-core; native completion resumes at the objects and lists they return.
     """
 
-    def complete_value(self, return_type, field_nodes, info, path, result):
-        """Complete a resolved value, using the native completer when possible.
+    def complete_object_value(
+        self, return_type, field_details_list, info, path, result, position_context
+    ):
+        """Complete an object natively when a plan exists, else as graphql-core does.
 
         Args:
-            return_type: GraphQL output type of the field.
-            field_nodes: AST nodes selecting this field.
+            return_type: The (runtime) object type of the field.
+            field_details_list: The merged field nodes of the field.
             info: Resolve info for the field.
             path: Response path of the field.
             result: Value returned by the field's resolver.
+            position_context: Incremental delivery context, None outside defer/stream.
 
         Returns:
             The completed value, identical to graphql-core's own result.
         """
-        plan = self._plans.get(field_nodes)  # compiled once per document
-        if plan is None or not plan.native:
-            return super().complete_value(return_type, field_nodes, info, path, result)
-        return plan.complete(result, path, self)
+        plan = self._plan_for(return_type, field_details_list)  # compiled once per document
+        if plan is not None and position_context is None:
+            completed = plan.complete(result, self, info, path, field_details_list)
+            if completed is not ABORT:
+                return completed
+        return IncrementalExecutor.complete_object_value(
+            self, return_type, field_details_list, info, path, result, position_context
+        )
+
+    # complete_list_value is hooked the same way.
 ```
+
+An executor whose operation cannot have any native plan (or that cannot use the native path at all) switches to graphql-core's own methods, so fallback-only work pays no override cost.
 
 Usage:
 
 ```python
-from graphql import graphql
-from graphql_core_speedups import FastExecutionContext
+from graphql import graphql_sync
+from graphql_core_speedups import FastExecutor
 
-result = await graphql(schema, source, execution_context_class=FastExecutionContext)
+result = graphql_sync(schema, source, executor_class=FastExecutor)
 ```
 
-Framework adapters (graphene, Strawberry, django-graphex) pass the same class through their own configuration.
+Frameworks pass the same class through their own configuration: `execution_context_class=` in Ariadne and Strawberry, the view's `executor_class` in django-graphex.
 
 ### 6.2 Execution plan per document
 
@@ -120,8 +133,8 @@ For a list of objects, the native completer walks the plan and, for each field:
 
 1. **Default resolver:** reads the attribute or mapping key from the Python object directly through the C API (`getattr` / `PyDict_GetItem`), with no Python-level call frame.
 2. **Leaf:** serializes `Int`, `Float`, `String`, `Boolean`, `ID` and enums in Rust, with graphql-core's exact coercion and error messages.
-3. **Custom resolver:** calls back into Python; if the result is awaitable, the subtree is handed back to graphql-core's async path.
-4. **Errors and nulls:** errors are built as `GraphQLError` with the same message, path and locations; null propagation follows the same nullability rules.
+3. **Custom resolver:** not native in v0.1. The field stays in graphql-core, and native completion resumes at the next object or list it returns. Calling custom resolvers from Rust is later work.
+4. **Errors and nulls:** every cold path (an exception, a null in a non-null slot, a scalar off its fast path, a non-list iterable) is handed to graphql-core's own `complete_value`, `complete_leaf_value` and `handle_field_error` with the value already read, so messages, paths, locations, ordering and null propagation are graphql-core's and nothing is read twice.
 
 ### 6.4 Output
 
@@ -133,7 +146,7 @@ PyO3 + maturin, `abi3` wheels for Linux, macOS and Windows. The Python package i
 
 ## 7. Correctness strategy
 
-- Run graphql-core's own execution test suite with `FastExecutionContext` as the default context.
+- Run graphql-core's own execution test suite with `FastExecutor` as the default executor.
 - Differential testing: Hypothesis generates schemas, data and queries; results and errors must be identical with and without the accelerator.
 - Pin to a graphql-core version range and run the suite in CI against each supported release.
 
@@ -151,7 +164,7 @@ PyO3 + maturin, `abi3` wheels for Linux, macOS and Windows. The Python package i
 | Version | Scope |
 | --- | --- |
 | 0.1 | Sync execution, default resolvers, built-in scalars and enums, nullable fields, errors; graphql-core test suite green |
-| 0.2 | Async resolvers handed back to Python correctly; adapter docs for graphene, Strawberry, Ariadne, django-graphex |
+| 0.2 | Async resolvers handed back to Python correctly, including executors with a custom `is_awaitable` hook (Strawberry and django-graphex pass one even for synchronous execution); adapter docs for Strawberry, Ariadne, django-graphex |
 | 0.3 | JSON-bytes output mode; introspection fast path |
 | Later | Interfaces and unions natively; custom scalars with a Rust serializer hook |
 
@@ -177,14 +190,14 @@ PyO3 + maturin, `abi3` wheels for Linux, macOS and Windows. The Python package i
 
 ## 12. Open questions
 
-- Is overriding `complete_value` enough, or does the context need to replace `execute_fields` to avoid per-field Python frames?
-- How do Strawberry's extensions and permission classes interact with native default resolvers?
+- ~~Is overriding `complete_value` enough, or does the context need to replace `execute_fields` to avoid per-field Python frames?~~ Answered: as an entry point, yes, provided the native code walks whole subtrees itself (spike). v0.1 hooks object and list completion instead, so fallback-only work stays free.
+- ~~How do Strawberry's extensions and permission classes interact with native default resolvers?~~ Answered (v0.1): permission classes and field extensions always replace Strawberry's basic resolver (`_get_basic_result`), so those fields never reach native code. Basic fields can be recognized safely, but Strawberry's `is_awaitable` hook keeps them off the native path until v0.2.
 - Should the plan cache key on the parsed document object or on the query text plus operation name?
 - Final package name and whether to coordinate with graphql-python maintainers on naming.
 
 ## 13. References
 
-- graphql-core issues: #101 (slow introspection), #142, #190, #200 (async performance), #189 (`complete_value` on large datasets), #143 (stay pure Python)
+- graphql-core issues: #101 (slow introspection), #142, #190, #200 (async performance), #189 (`complete_value` on large datasets), #143 (titled after uvloop; its description, by the maintainer, asks that GraphQL-core stay usable as pure Python, without compiled dependencies)
 - graphql-core performance PRs #303–#324 (Nov 2026)
 - "Rewrite everything in Rust? What we learned from introducing Rust in Strawberry-GraphQL", PyCon Italia 2024
 - rustberry (PyPI, last release May 2024)

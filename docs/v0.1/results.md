@@ -223,12 +223,14 @@ that repository was not modified.
 - **Platform matrix.** All numbers come from one machine. Re-measure on Linux x86-64 and CPython 3.13/3.14
   before publishing a claim. CI tests on 3.12 and 3.14, but it does not benchmark.
 
-## Proposed RFC corrections (not applied)
+## RFC corrections (applied)
 
-| § | Current text | Proposed |
+Approved by Ernesto and applied to `docs/rfc/0001-graphql-core-accelerator.md`.
+
+| § | Was | Now |
 |---|--------------|----------|
 | 6.1 | `ExecutionContext`, `execution_context_class`, an override of `complete_value(return_type, field_nodes, …)` keyed by `field_nodes` | graphql-core 3.3 has `Executor` / `executor_class`. The accelerator is `FastExecutor(IncrementalExecutor)`, which hooks `complete_object_value` and `complete_list_value`. `field_nodes` is now `field_details_list`, an unhashable list |
-| 2, 13 | #143 cited for "maintainers want to stay pure Python" | #143 is "Test and document use of GraphQL-core with uvloop". Find the right reference or drop the claim |
+| 13 | #143 cited for "stay pure Python" | **Citation kept.** #143 is titled after uvloop, but its description, by the maintainer, asks that GraphQL-core stay usable as pure Python without compiled dependencies; the spike's claim that the citation was wrong was mistaken. §13 now says what the issue says |
 | 1, 4, 6.1 | graphene listed as a target | graphene 3.4.3 requires graphql-core `<3.3`, so it is out of scope until it supports 3.3 |
 | 5 | four criteria | add "fallback-only workload ≤ 5 % slower" (gate) and the mixed-schema row |
 | 6.3 | step 3: custom resolvers called from Rust; step 4: errors built as `GraphQLError` in Rust | step 3 is not in v0.1 (custom-resolver fields stay in graphql-core). Step 4: errors are delegated to graphql-core's own `complete_value` / `complete_leaf_value` / `handle_field_error` with the value already read |
@@ -238,13 +240,12 @@ that repository was not modified.
 
 ## Next steps
 
-1. Decide on the RFC corrections above.
-2. Before the first release (Ernesto only):
+1. Before the first release (Ernesto only):
    - the final PyPI name and the license
    - the GitHub `pypi` environment with a required reviewer
    - the trusted publisher on pypi.org
    - approval of the first publish
-3. v0.2:
+2. v0.2:
    - accept `is_awaitable` hooks and awaitables (unblocks Strawberry and django-graphex)
    - native `is_type_of`
    - trim per-execution setup (the small query is ≈ 1 µs slower than the prototype)
