@@ -20,7 +20,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from graphql import GraphQLResolveInfo, GraphQLSchema, build_schema, execute_sync, parse
+from graphql import (
+    DocumentNode,
+    GraphQLResolveInfo,
+    GraphQLSchema,
+    build_schema,
+    execute_sync,
+    parse,
+)
 from graphql_core_speedups import FastExecutor
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
@@ -64,7 +71,10 @@ ALIASED = (
     " job { id org_name } partner { id name } pets { name kind: type __typename }"
     " school { id name } __typename }"
 )
-DOCS = [parse(q) for q in (large_response.QUERY, small_query.QUERY, ALIASED)]
+QUERIES = (large_response.QUERY, small_query.QUERY, ALIASED)
+DOCS = [parse(q) for q in QUERIES]
+# The same operations with error propagation disabled (graphql-core reads the flag only there).
+DOCS_NO_PROPAGATION = [parse("query @experimental_disableErrorPropagation " + q) for q in QUERIES]
 
 
 def sdl_for(flags: tuple[bool, ...], custom: bool = False) -> str:
@@ -375,31 +385,35 @@ def native_counters() -> Iterator[None]:
     native_probe.uninstall()
 
 
-def _run(schema: GraphQLSchema, doc_index: int, root: Desc, fast: bool) -> tuple[Any, list[str]]:
+def _run(
+    schema: GraphQLSchema, document: DocumentNode, root: Desc, fast: bool
+) -> tuple[Any, list[str]]:
     """Execute one query on freshly built data; return the formatted result and read log."""
     value, log = materialize(root)
     executor_class = FastExecutor if fast else None
-    result = execute_sync(schema, DOCS[doc_index], value, executor_class=executor_class)
+    result = execute_sync(schema, document, value, executor_class=executor_class)
     return result.formatted, log
 
 
-@example(flags=ALL_NON_NULL, doc_index=0, root=_valid_root(), custom=False)
-@example(flags=ALL_NON_NULL, doc_index=1, root=_valid_root(), custom=True)
-@example(flags=ALL_NON_NULL, doc_index=2, root=_valid_root(), custom=False)
+@example(flags=ALL_NON_NULL, doc_index=0, root=_valid_root(), custom=False, propagate=True)
+@example(flags=ALL_NON_NULL, doc_index=1, root=_valid_root(), custom=True, propagate=False)
+@example(flags=ALL_NON_NULL, doc_index=2, root=_valid_root(), custom=False, propagate=False)
 @given(
     flags=st.tuples(*[st.booleans()] * N_FLAGS),
     doc_index=st.integers(0, len(DOCS) - 1),
     root=ROOTS,
     custom=st.booleans(),
+    propagate=st.booleans(),
 )
 def test_fast_matches_plain(
-    flags: tuple[bool, ...], doc_index: int, root: Desc, custom: bool
+    flags: tuple[bool, ...], doc_index: int, root: Desc, custom: bool, propagate: bool
 ) -> None:
     """The formatted result, its key order and the read and resolver-call log are identical."""
     schema = schema_for(sdl_for(flags, custom), custom)
-    plain, plain_log = _run(schema, doc_index, root, fast=False)
+    document = (DOCS if propagate else DOCS_NO_PROPAGATION)[doc_index]
+    plain, plain_log = _run(schema, document, root, fast=False)
     before = native_probe.snapshot()
-    fast, fast_log = _run(schema, doc_index, root, fast=True)
+    fast, fast_log = _run(schema, document, root, fast=True)
     after = native_probe.snapshot()
     done = after["native_completions"] - before["native_completions"]
     aborted = after["aborts"] - before["aborts"]
@@ -408,6 +422,8 @@ def test_fast_matches_plain(
         event("native-error-propagated")
     if done and "errors" in fast:
         event("native-with-errors")
+    if done and not propagate:
+        event("native-no-propagation" + ("-with-errors" if "errors" in fast else ""))
     assert fast == plain
     assert json.dumps(fast) == json.dumps(plain)
     assert fast_log == plain_log

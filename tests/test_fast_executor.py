@@ -1011,3 +1011,67 @@ def test_keyboard_interrupt_propagates_untouched() -> None:
             graphql.execute_sync(
                 make_schema(), query, {"node": Interrupting()}, executor_class=executor_class
             )
+
+
+NO_PROPAGATION = (
+    "directive @experimental_disableErrorPropagation on QUERY | MUTATION | SUBSCRIPTION"
+)
+MARKER = "directive @marker on QUERY"
+DEEP_TREE = {
+    "node": {
+        "nn": None,
+        "s": "a",
+        "node": {
+            "nodes": [{"nn": "x"}, {"nn": None, "s": "lost"}, None],
+            "nnnodes": [{}, {"nn": "k"}],
+        },
+    },
+    "nodes": [{"nn": None}, {"nn": "ok", "s": 3}],
+    "nnnodes": [{"nn": "a"}, {"nn": None}],
+}
+
+
+@pytest.mark.parametrize(
+    ("selection", "root_fields"),
+    [
+        ("node { nn s node { nodes { nn s } nnnodes { nn } } } nodes { nn s }", 2),
+        ("a: nodes { nn } nnnodes { nn s } b: node { s nn }", 3),
+        ("nnnodes { nn } node { node { nnnodes { nn } } s }", 2),
+    ],
+)
+@pytest.mark.parametrize(
+    "directives",
+    [
+        "@experimental_disableErrorPropagation",
+        "@marker",
+        "@marker @experimental_disableErrorPropagation",
+    ],
+)
+def test_operation_directives_stay_native(
+    selection: str, root_fields: int, directives: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Operation-level directives keep plans; disabled propagation matches graphql-core."""
+    sdl = f"{SDL}\n{NO_PROPAGATION}\n{MARKER}"
+    query = f"query Q {directives} {{ {selection} }}"
+    result, executed = run_counting(build_schema(sdl), query, DEEP_TREE, monkeypatch)
+    assert result.errors
+    # Only root fields run in graphql-core (with propagation a root error skips later ones).
+    assert 1 <= executed <= root_fields
+
+
+def test_disabled_propagation_keeps_null_in_non_null_slots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With propagation off the non-null null stays in place instead of nulling the parent."""
+    sdl = f"{SDL}\n{NO_PROPAGATION}"
+    query = "query @experimental_disableErrorPropagation { nnnodes { nn s } }"
+    result, executed = run_counting(build_schema(sdl), query, DEEP_TREE, monkeypatch)
+    assert executed == 1
+    assert result.data == {"nnnodes": [{"nn": "a", "s": None}, {"nn": None, "s": None}]}
+
+
+def test_field_level_directive_still_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A directive on a field keeps the document non-static: graphql-core runs every field."""
+    sdl = f"{SDL}\ndirective @marker on FIELD"
+    _, executed = run_counting(
+        build_schema(sdl), "query Q { node { s @marker } }", {"node": {"s": "x"}}, monkeypatch
+    )
+    assert executed == 2

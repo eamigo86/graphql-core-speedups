@@ -92,11 +92,12 @@ _plan_analysis: dict[tuple[int, int], tuple[GraphQLSchema, Node, bool]] = {}
 _global_plans: dict[tuple[int, ...], tuple[tuple[object, ...], Any]] = {}
 
 
-def _is_static(node: Node) -> bool:
+def _is_static(node: Node, ignore_own_directives: bool = False) -> bool:
     """Tell whether a subtree has no directives and no fragment variable definitions.
 
     Args:
         node: The AST node to scan.
+        ignore_own_directives: Skip the directives attached to ``node`` itself.
 
     Returns:
         True if the subtree contains neither.
@@ -109,6 +110,8 @@ def _is_static(node: Node) -> bool:
         if isinstance(current, FragmentDefinitionNode) and current.variable_definitions:
             return False
         for key in current.keys:
+            if ignore_own_directives and current is node and key == "directives":
+                continue
             value = getattr(current, key, None)
             if isinstance(value, Node):
                 stack.append(value)
@@ -132,7 +135,10 @@ def _document_is_static(operation: Node, fragments: Mapping[str, FragmentDefinit
         return cached[1]
     if len(_static_cache) >= _MAX_GLOBAL_PLANS:
         _static_cache.clear()  # ponytail: same wholesale bound as _global_plans
-    result = _is_static(operation) and all(_is_static(f) for f in fragments.values())
+    # graphql-core reads operation directives only for error propagation, never for collection.
+    result = _is_static(operation, ignore_own_directives=True) and all(
+        _is_static(f) for f in fragments.values()
+    )
     _static_cache[id(operation)] = (operation, result)
     return result
 
