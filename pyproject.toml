@@ -11,7 +11,12 @@ dynamic = ["version"]
 dependencies = ["graphql-core==3.3.2"]
 
 [dependency-groups]
-dev = ["mypy", "pytest", "ruff"]
+dev = [
+    "hypothesis>=6.170.24",
+    "mypy",
+    "pytest",
+    "ruff",
+]
 
 [tool.maturin]
 manifest-path = "crates/py/Cargo.toml"

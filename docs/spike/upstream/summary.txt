@@ -1,0 +1,13 @@
+graphql-core: 3.3.2 (checkout commit 1d505c19bf5fb8da0205165b78af6094d637009e)
+python: 3.12.11
+
+baseline: 738 tests, passed=738 failed=0 errored=0 skipped=0
+fast: 738 tests, passed=738 failed=0 errored=0 skipped=0
+
+outcome differences (baseline -> fast): 0
+
+native executors: 580
+native eligible executors: 161
+native completions: 15
+native aborts: 9
+tests with at least one native completion: 7 of 738
