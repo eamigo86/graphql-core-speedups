@@ -22,6 +22,9 @@ from bench.compare import verdict
         ("fallback", 1 / 1.05, "PASS"),
         ("fallback", 1 / 1.05 - 1e-6, "FAIL"),
         ("fallback", 1.0, "PASS"),
+        ("mixed", 1 / 1.05, "PASS"),
+        ("mixed", 1 / 1.05 - 1e-6, "MISS"),
+        ("mixed", 1 / 1.10 - 1e-6, "KILL"),
     ],
 )
 def test_verdict_boundaries(case: str, speedup: float, expected: str) -> None:
