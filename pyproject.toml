@@ -4,10 +4,11 @@ build-backend = "maturin"
 
 [project]
 name = "graphql-core-speedups"
-description = "Optional Rust accelerator for graphql-core execution (spike, RFC 0001)."
+description = "Optional Rust accelerator for graphql-core execution."
+readme = "README.md"
 requires-python = ">=3.12"
 dynamic = ["version"]
-# Spike baseline: exact pin, see docs/spike/01-baseline.md.
+# Exact pin: the accelerator hooks graphql-core internals; see docs/v0.1/results.md.
 dependencies = ["graphql-core==3.3.2"]
 
 [dependency-groups]
