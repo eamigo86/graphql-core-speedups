@@ -14,6 +14,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from graphql_core_speedups import FastExecutor
+
 from bench._harness import measure
 from bench.large_response import _expected, build
 from bench.schema import make_people
@@ -54,7 +56,7 @@ def gc_share(fn: Callable[[], object], runs: int = 20) -> tuple[float, int]:
 
 
 def main() -> None:
-    """Time execute_sync and the hand-written floor, then report GC shares."""
+    """Time execute_sync, FastExecutor and the hand-written floor, then report GC shares."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("bench/results/headroom-large.txt"))
     args = parser.parse_args()
@@ -66,11 +68,22 @@ def main() -> None:
         """Build the expected response with comprehensions only."""
         return {"people": [_expected(p) for p in people]}
 
-    assert case.execute().data == handwritten(), "floor must build the identical data"
+    def fast() -> object:
+        """Execute with FastExecutor."""
+        return case.execute(FastExecutor)
+
+    floor_data = handwritten()
+    assert case.execute().data == floor_data, "floor must build the identical data"
+    assert case.execute(FastExecutor).data == floor_data, "FastExecutor must match the floor"
     rows = ["| variant | median | min | IQR % | GC share | full GC passes / 20 calls |"]
     rows.append("|---|---|---|---|---|---|")
     medians = {}
-    for name, fn in (("execute_sync", case.execute), ("hand-written floor", handwritten)):
+    variants: tuple[tuple[str, Callable[[], object]], ...] = (
+        ("execute_sync", case.execute),
+        ("FastExecutor", fast),
+        ("hand-written floor", handwritten),
+    )
+    for name, fn in variants:
         m = measure(fn)
         share, full = gc_share(fn)
         medians[name] = m.median_s
@@ -79,7 +92,16 @@ def main() -> None:
             f"| {m.iqr_pct:.1f} | {share * 100:.1f} % | {full} |"
         )
     ratio = medians["execute_sync"] / medians["hand-written floor"]
-    text = "\n".join([*rows, "", f"execute_sync / floor (medians): {ratio:.2f}x", ""])
+    fast_ratio = medians["FastExecutor"] / medians["hand-written floor"]
+    text = "\n".join(
+        [
+            *rows,
+            "",
+            f"execute_sync / floor (medians): {ratio:.2f}x",
+            f"FastExecutor / floor (medians): {fast_ratio:.2f}x",
+            "",
+        ]
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(text, encoding="utf-8")
     print(text)

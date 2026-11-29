@@ -1,0 +1,3 @@
+graphene 3.4.3 on graphql-core 3.2.14: Person.name.resolve = functools.partial(<function dict_or_attr_resolver>, 'name', None)
+strawberry 0.341.3 on graphql-core 3.3.2: Person.name.resolve = <function GraphQLCoreConverter.from_resolver.<locals>._get_basic_result>
+ariadne 1.1.1 on graphql-core 3.3.2: Person.name.resolve = None

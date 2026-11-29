@@ -11,12 +11,13 @@ import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 import graphql
 from graphql import DocumentNode, ExecutionResult, GraphQLSchema
+from graphql.execution import Executor
 
 
 @dataclass(frozen=True)
@@ -31,13 +32,18 @@ class Case:
     # Longer samples average out cases whose calls alternate with full GC passes.
     min_sample_s: float = 0.2
 
-    def execute(self) -> ExecutionResult:
+    def execute(self, executor_class: type[Executor[Any]] | None = None) -> ExecutionResult:
         """Execute the document synchronously against the root value.
+
+        Args:
+            executor_class: Executor to use, or None for graphql-core's default.
 
         Returns:
             The execution result.
         """
-        return graphql.execute_sync(self.schema, self.document, self.root_value)
+        return graphql.execute_sync(
+            self.schema, self.document, self.root_value, executor_class=executor_class
+        )
 
 
 def make_document(schema: GraphQLSchema, source: str) -> DocumentNode:
@@ -121,6 +127,14 @@ def _sample(fn: Callable[[], object], number: int) -> float:
     return time.perf_counter() - start
 
 
+def _calibrate(fn: Callable[[], object], min_sample_s: float) -> int:
+    """Double the calls per sample until one sample lasts at least ``min_sample_s``."""
+    number = 1
+    while _sample(fn, number) < min_sample_s:
+        number *= 2
+    return number
+
+
 def measure(
     fn: Callable[[], object],
     *,
@@ -142,13 +156,44 @@ def measure(
     Returns:
         The per-call measurement.
     """
-    number = 1
-    while _sample(fn, number) < min_sample_s:
-        number *= 2
+    number = _calibrate(fn, min_sample_s)
     for _ in range(warmup):
         _sample(fn, number)
     samples = [_sample(fn, number) / number for _ in range(repeat)]
     return Measurement(samples_s=samples, number=number)
+
+
+def measure_interleaved(
+    fns: Mapping[str, Callable[[], object]],
+    *,
+    repeat: int = 11,
+    warmup: int = 1,
+    min_sample_s: float = 0.2,
+) -> dict[str, Measurement]:
+    """Measure several callables in alternating rounds, with GC enabled.
+
+    Calibrates the calls per sample of each callable independently. Every round takes
+    one sample of each callable, in insertion order on even rounds and reversed on odd
+    rounds, so drift and order effects cancel out of the comparison.
+
+    Args:
+        fns: The callables to time, by name.
+        repeat: Number of recorded rounds.
+        warmup: Number of discarded rounds.
+        min_sample_s: Minimum duration of one sample in seconds.
+
+    Returns:
+        One measurement per name.
+    """
+    numbers = {name: _calibrate(fn, min_sample_s) for name, fn in fns.items()}
+    samples: dict[str, list[float]] = {name: [] for name in fns}
+    for i in range(warmup + repeat):
+        names = list(fns) if i % 2 == 0 else list(fns)[::-1]
+        for name in names:
+            elapsed = _sample(fns[name], numbers[name]) / numbers[name]
+            if i >= warmup:
+                samples[name].append(elapsed)
+    return {name: Measurement(samples_s=samples[name], number=numbers[name]) for name in fns}
 
 
 def _run(*cmd: str) -> str | None:
