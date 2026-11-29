@@ -19,8 +19,11 @@ from bench.compare import verdict
         ("small", 2.0, "PASS"),
         ("introspection", 5.0, "PASS"),
         ("introspection", 1.0, "MISS"),
+        ("fallback", 1 / 1.05, "PASS"),
+        ("fallback", 1 / 1.05 - 1e-6, "FAIL"),
+        ("fallback", 1.0, "PASS"),
     ],
 )
 def test_verdict_boundaries(case: str, speedup: float, expected: str) -> None:
-    """Targets are inclusive, kill lines are exclusive, and no kill line never kills."""
+    """Targets are inclusive, kill lines exclusive; blocking criteria FAIL instead of MISS."""
     assert verdict(case, speedup) == expected

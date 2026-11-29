@@ -12,6 +12,7 @@ from enum import Enum
 from typing import Any
 
 import graphql
+import graphql_core_speedups.executor as executor_module
 import pytest
 from graphql import (
     DocumentNode,
@@ -159,8 +160,11 @@ def run(
     return fast
 
 
-def count_fallbacks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Count the calls that reach graphql-core's own ``complete_value``.
+def count_field_executions(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Count the calls that reach graphql-core's own ``execute_field``.
+
+    Native subtrees never call it, so the count is the number of fields graphql-core
+    resolved itself.
 
     Args:
         monkeypatch: The pytest monkeypatch fixture.
@@ -169,37 +173,80 @@ def count_fallbacks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         A one-element list holding the running count.
     """
     calls = [0]
-    original = IncrementalExecutor.complete_value
+    original = IncrementalExecutor.execute_field
 
     def spy(self: IncrementalExecutor, *args: Any) -> Any:
         """Count and delegate."""
         calls[0] += 1
         return original(self, *args)
 
-    monkeypatch.setattr(IncrementalExecutor, "complete_value", spy)
+    monkeypatch.setattr(IncrementalExecutor, "execute_field", spy)
     return calls
+
+
+def capture_executors(monkeypatch: pytest.MonkeyPatch) -> list[FastExecutor]:
+    """Record every ``FastExecutor`` built, sub-executors (copies) excluded.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The list the executors are appended to, in creation order.
+    """
+    created: list[FastExecutor] = []
+    original = FastExecutor.__init__
+
+    def spy(self: FastExecutor, *args: Any, **kwargs: Any) -> None:
+        """Build the executor and record it."""
+        original(self, *args, **kwargs)
+        created.append(self)
+
+    monkeypatch.setattr(FastExecutor, "__init__", spy)
+    return created
+
+
+def has_core_hooks(executor: IncrementalExecutor) -> bool:
+    """Tell whether an executor completes values with graphql-core's own methods.
+
+    Args:
+        executor: The executor instance.
+
+    Returns:
+        True if none of the completion methods is overridden in Python.
+    """
+    cls = type(executor)
+    return (
+        cls.complete_value is IncrementalExecutor.complete_value
+        and cls.complete_object_value is IncrementalExecutor.complete_object_value
+        and cls.complete_list_value is IncrementalExecutor.complete_list_value
+    )
 
 
 @pytest.mark.parametrize(
     "case", [large_response.build(n=50), small_query.build()], ids=lambda c: c.name
 )
 def test_benchmark_cases_match_and_run_natively(case: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The benchmark queries are identical and never reach graphql-core's complete_value."""
+    """The benchmark queries are identical and only their root field reaches execute_field."""
     plain = graphql.execute_sync(case.schema, case.document, case.root_value)
-    calls = count_fallbacks(monkeypatch)
+    calls = count_field_executions(monkeypatch)
     fast = graphql.execute_sync(
         case.schema, case.document, case.root_value, executor_class=FastExecutor
     )
     case.check(fast)
     assert fast.formatted == plain.formatted
-    assert calls == [0]
+    assert calls == [1]  # only the root field; everything below it is native
 
 
 def test_ineligible_document_does_reach_graphql_core(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The spy is meaningful: a directive disables plans and fallbacks are counted."""
-    calls = count_fallbacks(monkeypatch)
-    run(make_schema(), "{ node @include(if: true) { s } }", {"node": {"s": "x"}})
-    assert calls[0] > 0
+    """The spy is meaningful: a directive disables plans and every field is executed."""
+    calls = count_field_executions(monkeypatch)
+    graphql.execute_sync(
+        make_schema(),
+        parse("{ node @include(if: true) { s } }"),
+        {"node": {"s": "x"}},
+        executor_class=FastExecutor,
+    )
+    assert calls == [2]
 
 
 def test_nullable_none_is_null_without_error() -> None:
@@ -439,8 +486,165 @@ def test_explicit_default_field_resolver_runs_natively(monkeypatch: pytest.Monke
             for field in type_.fields.values():
                 field.resolve = default_field_resolver
     plain = graphql.execute_sync(schema, case.document, case.root_value)
-    calls = count_fallbacks(monkeypatch)
+    calls = count_field_executions(monkeypatch)
     fast = graphql.execute_sync(schema, case.document, case.root_value, executor_class=FastExecutor)
     case.check(fast)
     assert fast.formatted == plain.formatted
-    assert calls == [0]
+    assert calls == [1]
+
+
+def custom_resolver_schema() -> GraphQLSchema:
+    """Build the ``Node`` schema with an explicit resolver on every field.
+
+    Returns:
+        A schema on which no field can run natively.
+    """
+    schema = make_schema()
+    for field in schema.get_type("Node").fields.values():  # type: ignore[union-attr]
+        field.resolve = lambda src, info: src.get(info.field_name) if src else None
+    return schema
+
+
+def test_fallback_only_introspection_uses_core_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Introspection (every field has a resolver) runs with graphql-core's own methods."""
+    created = capture_executors(monkeypatch)
+    run(make_schema(), graphql.get_introspection_query(), None)
+    assert created
+    assert all(has_core_hooks(e) for e in created)
+
+
+def test_fallback_only_custom_resolvers_use_core_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A schema whose fields all have custom resolvers gets no Python hook."""
+    created = capture_executors(monkeypatch)
+    result = run(custom_resolver_schema(), "{ node { s node { i } nodes { s } } }", TREE)
+    assert result.data is not None
+    assert created
+    assert all(has_core_hooks(e) for e in created)
+
+
+def test_native_operation_keeps_the_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An operation with a native plan keeps the Python hook and still matches."""
+    created = capture_executors(monkeypatch)
+    run(make_schema(), "{ node { s i } nodes { s } }", TREE)
+    assert created
+    assert not any(has_core_hooks(e) for e in created)
+
+
+def test_leaf_list_alone_does_not_keep_the_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An operation whose only native candidate is a list of leaves is swapped, and matches."""
+    schema = make_schema()
+    node = schema.get_type("Node")
+    node.fields["s"].resolve = lambda src, info: src["s"]  # type: ignore[union-attr]
+    created = capture_executors(monkeypatch)
+    run(schema, "{ node { s ints } }", {"node": {"s": "x", "ints": [1, 2]}})
+    assert created
+    assert all(has_core_hooks(e) for e in created)
+
+
+def test_async_and_middleware_are_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Async resolvers and middleware disable the native path and drop the hook."""
+    created = capture_executors(monkeypatch)
+    test_async_execution_matches()
+    test_middleware()
+    assert len(created) == 2  # one FastExecutor per scenario
+    assert all(has_core_hooks(e) for e in created)
+
+
+def test_user_subclass_is_never_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user subclass keeps its own override even on a fallback-only operation."""
+    calls = [0]
+
+    class Mine(FastExecutor):
+        """A FastExecutor subclass that counts object completions."""
+
+        def complete_object_value(self, *args: Any) -> Any:
+            """Count and delegate."""
+            calls[0] += 1
+            return super().complete_object_value(*args)
+
+    created = capture_executors(monkeypatch)
+    schema = custom_resolver_schema()
+    document = parse("{ node { s node { i } } }")
+    plain = graphql.execute_sync(schema, document, TREE)
+    mine = graphql.execute_sync(schema, document, TREE, executor_class=Mine)
+    assert mine.formatted == plain.formatted
+    assert [type(e) for e in created] == [Mine]
+    assert calls[0] == 2
+
+
+PET_SDL = """
+interface Animal { name: String }
+type Dog implements Animal { name: String bark: String }
+type Cat implements Animal { name: String lives: Int }
+union Pet = Dog | Cat
+type Query { animals: [Animal] pet: Pet first: Animal! }
+"""
+PET_QUERY = (
+    "{ animals { __typename name ... on Dog { bark } ... on Cat { lives } } "
+    "pet { __typename ... on Dog { bark } ... on Cat { name } } first { name } }"
+)
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        {
+            "animals": [
+                {"__typename": "Dog", "name": "d", "bark": "woof"},
+                {"__typename": "Cat", "name": "c", "lives": 9},
+                None,
+            ],
+            "pet": {"__typename": "Cat", "name": "tom"},
+            "first": {"__typename": "Dog", "name": "rex"},
+        },
+        {
+            "animals": [{"__typename": "Cat", "name": "c", "lives": "many"}],
+            "pet": {"__typename": "Nope"},
+            "first": None,
+        },
+        {"animals": [{"name": "untyped"}], "pet": {"__typename": "Dog", "bark": 3}, "first": {}},
+    ],
+)
+def test_interface_and_union_runtime_objects_match(root: object) -> None:
+    """Plain runtime objects under interfaces and unions match, data and errors."""
+    run(build_schema(PET_SDL), PET_QUERY, root)
+
+
+def test_interface_and_union_runtime_objects_complete_natively(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Below the abstract fields, runtime objects are completed without execute_field."""
+    root = {
+        "animals": [
+            {"__typename": "Dog", "name": "d", "bark": "woof"},
+            {"__typename": "Cat", "name": "c", "lives": 9},
+        ],
+        "pet": {"__typename": "Cat", "name": "tom"},
+        "first": {"__typename": "Dog", "name": "rex"},
+    }
+    schema, document = build_schema(PET_SDL), parse(PET_QUERY)
+    run(schema, document, root)
+    calls = count_field_executions(monkeypatch)
+    result = graphql.execute_sync(schema, document, root, executor_class=FastExecutor)
+    assert result.errors is None
+    assert calls == [3]  # animals, pet and first only
+
+
+def test_step_cap_assumes_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Past the step cap the analysis gives up and keeps the hook."""
+    query = "{ node { s node { i } nodes { s } } }"
+    created = capture_executors(monkeypatch)
+    run(custom_resolver_schema(), query, TREE)
+    assert has_core_hooks(created[-1])
+    monkeypatch.setattr(executor_module, "_MAX_WALK_STEPS", 1)
+    run(custom_resolver_schema(), query, TREE)
+    assert not has_core_hooks(created[-1])
+
+
+def test_same_document_is_analysed_per_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One parsed document against a native schema and a custom-resolver schema."""
+    created = capture_executors(monkeypatch)
+    document = parse("{ node { s i } }")
+    run(make_schema(), document, TREE)
+    run(custom_resolver_schema(), document, TREE)
+    assert [has_core_hooks(e) for e in created] == [False, True]

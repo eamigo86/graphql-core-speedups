@@ -10,10 +10,14 @@ from typing import Any
 from graphql import (
     FragmentDefinitionNode,
     GraphQLEnumType,
+    GraphQLList,
     GraphQLObjectType,
     GraphQLOutputType,
     GraphQLResolveInfo,
+    GraphQLSchema,
     Undefined,
+    get_named_type,
+    is_abstract_type,
     is_enum_type,
     is_leaf_type,
     is_list_type,
@@ -21,7 +25,7 @@ from graphql import (
     is_object_type,
     is_scalar_type,
 )
-from graphql.execution.collect_fields import FieldDetailsList
+from graphql.execution.collect_fields import FieldDetailsList, collect_fields, collect_subfields
 from graphql.execution.execute import assume_not_awaitable
 from graphql.execution.executor import default_field_resolver
 from graphql.execution.incremental.incremental_executor import (
@@ -61,9 +65,14 @@ _LEAF_KINDS: dict[Any, str] = {
     serialize_id: "id",
 }
 _MAX_GLOBAL_PLANS = 4096
+# ponytail: the has-plan walk stops after this many field sites and assumes plans exist, so
+# a huge operation keeps the hook (correct, slower); raise it if real operations hit it.
+_MAX_WALK_STEPS = 10_000
 
 # id(operation) -> (operation, is_static). The operation is kept alive so its id is stable.
 _static_cache: dict[int, tuple[Node, bool]] = {}
+# (id(schema), id(operation)) -> (schema, operation, has_plan), both kept alive for stable ids.
+_plan_analysis: dict[tuple[int, int], tuple[GraphQLSchema, Node, bool]] = {}
 # (id(type), *ids of field nodes) -> (keepalive, plan or None).
 # ponytail: cleared wholesale past _MAX_GLOBAL_PLANS entries, use an LRU if documents churn.
 _global_plans: dict[tuple[int, ...], tuple[tuple[object, ...], Any]] = {}
@@ -114,11 +123,23 @@ def _document_is_static(operation: Node, fragments: Mapping[str, FragmentDefinit
     return result
 
 
+# graphql-core's own methods, called through these aliases instead of ``super()``.
+_complete_object_value = IncrementalExecutor.complete_object_value
+_complete_list_value = IncrementalExecutor.complete_list_value
+
+
 class FastExecutor(IncrementalExecutor):
     """An ``IncrementalExecutor`` that completes plain subtrees natively.
 
     Anything the native walk does not handle is replayed by graphql-core itself, so
     results, errors and null propagation are those of the stock executor.
+
+    The native path hooks ``complete_object_value`` and ``complete_list_value``. An executor
+    that cannot use it (async, middleware, custom field resolver, abort signal, non-static
+    document) or whose operation has no native plan anywhere is turned into a
+    ``_FallbackExecutor``, whose methods are graphql-core's own, so it pays no override cost.
+    Only exact ``FastExecutor`` instances are swapped: a user subclass keeps the hook, because
+    its own overrides must not be bypassed, and the hook then checks ``_fast`` itself.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -139,20 +160,110 @@ class FastExecutor(IncrementalExecutor):
             and self.abort_signal is None
             and _document_is_static(self.operation, self.fragment_definitions)
         )
+        if type(self) is FastExecutor and not (self._fast and self._has_plan()):
+            # Sub-executors are copies, which keep the class; binding methods on the instance
+            # would carry the parent's bound method into them.
+            self.__class__ = _FallbackExecutor
 
-    def complete_value(
+    def _has_plan(self) -> bool:
+        """Tell whether any field site of the operation can have a native plan.
+
+        Walks the operation once per ``(schema, operation)``: root fields through
+        ``collect_fields``, sub-fields through the module-level ``collect_subfields`` (not
+        the executor's memo, which keeps the field lists alive). A site counts when the
+        field's own type or any candidate object type (every possible type of an abstract
+        type) has a plan; otherwise its sub-fields are walked. Past ``_MAX_WALK_STEPS``
+        sites it assumes there is one.
+
+        Returns:
+            True if a native plan may exist somewhere in the operation.
+        """
+        key = (id(self.schema), id(self.operation))
+        cached = _plan_analysis.get(key)
+        if cached is not None:
+            return cached[2]
+        try:
+            found = self._walk_for_plan()
+        except RecursionError:
+            found = None
+        # Outside the except block, or the error would keep the frames of the recursion alive.
+        if found is None:
+            found = True  # too deeply nested: let graphql-core report it, keep the hook
+        if len(_plan_analysis) >= _MAX_GLOBAL_PLANS:
+            _plan_analysis.clear()  # ponytail: same wholesale bound as _global_plans
+        _plan_analysis[key] = (self.schema, self.operation, found)
+        return found
+
+    def _walk_for_plan(self) -> bool:
+        """Walk the operation and tell whether any field site can have a native plan."""
+        schema, fragments, variables = self.schema, self.fragments, self.variable_values
+        root_type = schema.get_root_type(self.operation.operation)
+        found = root_type is None
+        stack: list[tuple[Any, Any]] = []
+        if root_type is not None:
+            grouped = collect_fields(
+                schema, fragments, variables, root_type, self.operation, self.hide_suggestions
+            ).grouped_field_set
+            stack.append((root_type, grouped))
+        seen: set[tuple[int, ...]] = set()
+        while stack and not found:
+            parent, grouped = stack.pop()
+            for group in grouped.values():
+                site = (id(parent), *(id(d.node) for d in group))
+                if site in seen:
+                    continue
+                seen.add(site)
+                field_def = schema.get_field(parent, group[0].node.name.value)
+                if field_def is None:
+                    continue
+                named = get_named_type(field_def.type)
+                if is_leaf_type(named):
+                    # ponytail: a list of leaves is a plan root too, but it alone does not keep
+                    # the hook: introspection's enum lists would then make every object pay it.
+                    # Count leaf lists here if large scalar lists under custom resolvers matter.
+                    continue
+                found = (
+                    len(seen) > _MAX_WALK_STEPS
+                    or self._build_plan(field_def.type, group) is not None
+                )
+                candidates = (
+                    schema.get_possible_types(named) if is_abstract_type(named) else [named]
+                )
+                for candidate in () if found else candidates:
+                    if self._build_plan(candidate, group) is not None:  # type: ignore[arg-type]
+                        found = True
+                        break
+                    sub = collect_subfields(
+                        schema,
+                        fragments,
+                        variables,
+                        self.operation,
+                        candidate,  # type: ignore[arg-type]
+                        group,
+                        self.hide_suggestions,
+                    )
+                    stack.append((candidate, sub.grouped_field_set))
+                if found:
+                    break
+        return found
+
+    def complete_object_value(
         self,
-        return_type: GraphQLOutputType,
+        return_type: GraphQLObjectType,
         field_details_list: FieldDetailsList,
         info: GraphQLResolveInfo[Any],
         path: Path,
         result: Any,
         position_context: DeliveryGroupMap | None,
-    ) -> AwaitableOrValue[Any]:
-        """Complete a value natively when a plan exists, else as graphql-core does.
+    ) -> AwaitableOrValue[dict[str, Any]]:
+        """Complete an object natively when a plan exists, else as graphql-core does.
+
+        graphql-core has already handled exceptions, None and non-null by the time this
+        runs. Runtime objects of interfaces and unions arrive here with their runtime type.
+        The per-executor plan cache is inlined so that a hit costs no extra call.
 
         Args:
-            return_type: The field's return type.
+            return_type: The (runtime) object type.
             field_details_list: The merged field nodes of the field.
             info: The resolve info.
             path: The response path.
@@ -160,16 +271,56 @@ class FastExecutor(IncrementalExecutor):
             position_context: The incremental delivery context, None outside defer/stream.
 
         Returns:
-            The completed value.
+            The completed object.
         """
-        if self._fast and position_context is None:
-            plan = self._plan_for(return_type, field_details_list)
+        if position_context is None and self._fast:
+            entry = self._plans.get((id(return_type), id(field_details_list)))
+            plan = (
+                entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
+            )
             if plan is not None:
                 completed = plan.complete(result)
                 if completed is not ABORT:
-                    return completed
-        return super().complete_value(
-            return_type, field_details_list, info, path, result, position_context
+                    return completed  # type: ignore[no-any-return]
+        return _complete_object_value(
+            self, return_type, field_details_list, info, path, result, position_context
+        )
+
+    def complete_list_value(
+        self,
+        return_type: GraphQLList[GraphQLOutputType],
+        field_details_list: FieldDetailsList,
+        info: GraphQLResolveInfo[Any],
+        path: Path,
+        result: Any,
+        position_context: DeliveryGroupMap | None,
+    ) -> AwaitableOrValue[list[Any]]:
+        """Complete a list natively when a plan exists, else as graphql-core does.
+
+        Same contract as ``complete_object_value``.
+
+        Args:
+            return_type: The list type.
+            field_details_list: The merged field nodes of the field.
+            info: The resolve info.
+            path: The response path.
+            result: The resolved value.
+            position_context: The incremental delivery context, None outside defer/stream.
+
+        Returns:
+            The completed list.
+        """
+        if position_context is None and self._fast:
+            entry = self._plans.get((id(return_type), id(field_details_list)))
+            plan = (
+                entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
+            )
+            if plan is not None:
+                completed = plan.complete(result)
+                if completed is not ABORT:
+                    return completed  # type: ignore[no-any-return]
+        return _complete_list_value(
+            self, return_type, field_details_list, info, path, result, position_context
         )
 
     def _plan_for(self, return_type: GraphQLOutputType, fdl: FieldDetailsList) -> Any:
@@ -248,3 +399,10 @@ class FastExecutor(IncrementalExecutor):
                 return None
             fields.append((response_name, name, sub))
         return ("object", nullable, tuple(fields))
+
+
+class _FallbackExecutor(FastExecutor):
+    """A ``FastExecutor`` that cannot use the native path, with graphql-core's own methods."""
+
+    complete_object_value = _complete_object_value
+    complete_list_value = _complete_list_value
