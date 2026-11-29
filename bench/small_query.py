@@ -1,4 +1,4 @@
-"""Small query case: 16 fields over one person."""
+"""Small query case: 17 fields over one person."""
 
 from __future__ import annotations
 

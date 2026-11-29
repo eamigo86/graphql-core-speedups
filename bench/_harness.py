@@ -28,6 +28,8 @@ class Case:
     document: DocumentNode
     root_value: object
     check: Callable[[ExecutionResult], None]
+    # Longer samples average out cases whose calls alternate with full GC passes.
+    min_sample_s: float = 0.2
 
     def execute(self) -> ExecutionResult:
         """Execute the document synchronously against the root value.

@@ -40,15 +40,12 @@ def build(n: int = 5000) -> Case:
         The benchmark case.
     """
     root = make_root(n)
-    first = _expected(make_people(1)[0])
+    expected = {"people": [_expected(p) for p in make_people(n)]}
 
     def check(result: ExecutionResult) -> None:
-        """Assert the result has no errors and the expected data."""
+        """Assert the result has no errors and exactly the expected data for every row."""
         assert result.errors is None, result.errors
-        assert result.data is not None
-        people = result.data["people"]
-        assert len(people) == n
-        assert people[0] == first
+        assert result.data == expected, "data differs from the expected rows"
 
     return Case("large", SCHEMA, make_document(SCHEMA, QUERY), root, check)
 

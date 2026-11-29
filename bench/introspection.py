@@ -47,7 +47,9 @@ def build(n_types: int = 10_000) -> Case:
         types = result.data["__schema"]["types"]
         assert sum(t["name"].startswith("T") for t in types) == n_types
 
-    return Case("introspection", schema, document, None, check)
+    # Calls alternate between ~1.1 s and ~1.4 s (a full GC pass every other call over the
+    # 10,000-type schema), so each sample spans at least two calls.
+    return Case("introspection", schema, document, None, check, min_sample_s=2.0)
 
 
 def main() -> None:

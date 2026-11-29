@@ -40,7 +40,7 @@ def main() -> None:
     for name in names:
         case = BUILDERS[name]()
         case.check(case.execute())
-        m = measure(case.execute, repeat=args.repeat)
+        m = measure(case.execute, repeat=args.repeat, min_sample_s=case.min_sample_s)
         cases[name] = m.to_dict()
         rows.append(
             f"| {name} | {m.number} | {_fmt(m.median_s)} | {_fmt(m.min_s)} "
