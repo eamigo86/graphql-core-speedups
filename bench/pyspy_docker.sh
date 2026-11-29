@@ -16,5 +16,5 @@ docker run --rm --platform linux/arm64 --cap-add SYS_PTRACE -e PYTHONDONTWRITEBY
       -- python -m bench.large_response --loops 20
     py-spy record --native --rate 500 --format flamegraph -o $OUT/pyspy-large.svg \
       -- python -m bench.large_response --loops 20
-    python -m bench.pyspy_top $OUT/pyspy-large.raw --out $OUT/pyspy-large-top.txt
+    python -m bench.pyspy_top $OUT/pyspy-large.raw --within Case.execute --out $OUT/pyspy-large-top.txt
   "
