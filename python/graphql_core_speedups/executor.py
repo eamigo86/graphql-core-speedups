@@ -238,7 +238,10 @@ class FastExecutor(IncrementalExecutor):
                 fields.append((response_name, name, ("const", type_.name)))
                 continue
             field_def = None if name.startswith("__") else self.schema.get_field(type_, name)
-            if field_def is None or field_def.resolve is not None or field_def.args:
+            # An explicit default_field_resolver (django-graphex compiles plain fields that
+            # way) is what graphql-core runs for resolve=None too, so both are native.
+            resolve = field_def.resolve if field_def is not None else None
+            if field_def is None or resolve not in (None, default_field_resolver) or field_def.args:
                 return None
             sub = self._spec(field_def.type, group)
             if sub is None:

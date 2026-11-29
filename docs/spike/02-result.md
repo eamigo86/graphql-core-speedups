@@ -113,11 +113,17 @@ Introspection fields all have explicit resolvers, so every `complete_value` call
 | graphene 3.4.3 | `>=3.1,<3.3`, so it cannot run on 3.3.2 | `partial(dict_or_attr_resolver, 'name', None)` | No |
 | Strawberry 0.341.3 | `>=3.3.0,<3.4.0` | `GraphQLCoreConverter.from_resolver.<locals>._get_basic_result` | No |
 | Ariadne 1.1.1 | `>=3.2.0,<3.4` | `None` | **Yes** |
-| django-graphex | — | `default_field_resolver`, passed explicitly by `_resolver_for` in `core/schema_compiler.py` (checked for root and plain-object fields; model fields not checked) | No, because the prototype treats any non-None `resolve` as custom |
+| django-graphex | `>=3.3.1,<3.4` | `default_field_resolver`, passed explicitly by `_resolver_for` in `core/schema_compiler.py` (checked for root and plain-object fields; model fields not checked) | **Yes**, since the post-spike fix below |
 
 - **Strawberry.** Its users would currently pay only finding 1's overhead. That expectation is inferred from
   the introspection measurement, not measured on a Strawberry schema.
 - **graphene.** It is blocked until it supports graphql-core 3.3.
+- **django-graphex, fixed after the measurements.** The plan builder now treats `resolve is
+  default_field_resolver` exactly like `resolve=None`. That is the resolver graphql-core runs in both cases,
+  so the semantics are identical. `tests/test_fast_executor.py::test_explicit_default_field_resolver_runs_natively`
+  failed before the change: 36 values fell back to graphql-core. It passes after it, with 0 fallbacks and
+  identical results. The upstream suite and the Hypothesis `ci` profile still pass. The benchmark numbers above
+  are unaffected, because those schemas use `resolve=None`.
 
 ## Next steps toward v0.1
 
@@ -130,10 +136,11 @@ and the graphql-core test suite green. Ordered by what blocks a release:
    - hook at object/list completion instead of every value
    - skip the override when an operation has no native plan at all
 2. **Default-equivalent resolvers.**
-   - Treat `resolve is default_field_resolver` as default. That is one line in the plan builder and covers
-     django-graphex's compiled fields.
-   - Investigate whether Strawberry's `_get_basic_result` can be recognized safely. This is RFC §12 Q2; it
-     needs Strawberry's permission and extension semantics checked.
+   - Done: `resolve is default_field_resolver` counts as default, which covers django-graphex's compiled
+     fields.
+   - Still open: check django-graphex's model fields with a real compiled schema.
+   - Still open: investigate whether Strawberry's `_get_basic_result` can be recognized safely. This is RFC §12
+     Q2; it needs Strawberry's permission and extension semantics checked.
 3. **Native error handling** instead of abort-and-replay (the "errors" item of v0.1). It removes the double
    attribute reads on error paths. Keep Hypothesis as the gate.
 4. **Mixed-schema benchmark.** Some fields with custom resolvers, to measure partial-native gains and the RFC

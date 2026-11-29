@@ -422,3 +422,25 @@ def test_missing_extension_falls_back_with_warning() -> None:
         "assert r.data == {'a': 'x'}, r\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_explicit_default_field_resolver_runs_natively(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fields whose ``resolve`` is graphql-core's own default resolver stay native.
+
+    django-graphex compiles plain fields with ``resolve=default_field_resolver`` (its
+    ``_resolver_for``), which graphql-core treats exactly like ``resolve=None``.
+    """
+    from graphql.execution.executor import default_field_resolver
+
+    case = small_query.build()
+    schema = build_schema(graphql.print_schema(case.schema))
+    for type_ in schema.type_map.values():
+        if graphql.is_object_type(type_) and not type_.name.startswith("__"):
+            for field in type_.fields.values():
+                field.resolve = default_field_resolver
+    plain = graphql.execute_sync(schema, case.document, case.root_value)
+    calls = count_fallbacks(monkeypatch)
+    fast = graphql.execute_sync(schema, case.document, case.root_value, executor_class=FastExecutor)
+    case.check(fast)
+    assert fast.formatted == plain.formatted
+    assert calls == [0]
