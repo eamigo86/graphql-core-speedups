@@ -1,0 +1,6 @@
+[package]
+name = "graphql-core-speedups-core"
+description = "Pure-Rust core of graphql-core-speedups."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

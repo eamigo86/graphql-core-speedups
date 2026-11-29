@@ -1,0 +1,13 @@
+[package]
+name = "graphql-core-speedups-py"
+description = "PyO3 bindings for graphql-core-speedups."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.30.1", features = ["abi3-py312", "extension-module"] }
