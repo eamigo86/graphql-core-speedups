@@ -8,8 +8,10 @@ import pytest
 from graphql.execution.incremental.incremental_executor import IncrementalExecutor
 from graphql_core_speedups import FastExecutor
 
-from bench import mixed
+from bench import large_response, mixed, small_query
+from bench.compare import CRITERIA
 from bench.native_resolvers_ab import Delegating
+from bench.run import BUILDERS
 
 
 def test_mixed_case_matches_and_its_plain_subtrees_run_natively(
@@ -68,3 +70,33 @@ def test_marked_mixed_case_is_fully_native_below_the_root(monkeypatch: pytest.Mo
     assert case.name == "mixed-marked"
     assert fast.formatted == plain.formatted
     assert calls == [1]
+
+
+@pytest.mark.parametrize(
+    "build",
+    [small_query.build_fresh, lambda: large_response.build_fresh(20)],
+    ids=["small", "large"],
+)
+def test_fresh_cases_parse_on_every_call_and_match_plain(build: Any) -> None:
+    """A ``-fresh`` case parses its text again each time and FastExecutor gives plain's result.
+
+    Args:
+        build: Builds the fresh case.
+    """
+    case = build()
+    assert case.name.endswith("-fresh")
+    assert case.source is not None
+    plain = case.execute()
+    case.check(plain)
+    fast = case.execute(FastExecutor)
+    case.check(fast)
+    assert fast.formatted == plain.formatted
+    assert case.execute(FastExecutor).formatted == plain.formatted
+
+
+def test_fresh_cases_are_registered_with_criteria() -> None:
+    """Both fresh cases are run by ``bench.run`` and judged by ``bench.compare``."""
+    for name in ("small-fresh", "large-fresh"):
+        assert name in BUILDERS
+        assert CRITERIA[name].case == name
+    assert CRITERIA["small-fresh"].target == 1.0
