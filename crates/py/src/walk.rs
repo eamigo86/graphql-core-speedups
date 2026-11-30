@@ -3,12 +3,67 @@
 
 use graphql_core_speedups_core::is_graphql_int;
 use pyo3::exceptions::{PyAttributeError, PyException, PyTypeError};
+use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple, PyType};
 
+use crate::Plan;
 use crate::spec::{Fast, Field, Kind, Leaf, Node};
 
 type Obj<'py> = Bound<'py, PyAny>;
+
+/// `inspect.CO_ITERABLE_COROUTINE`, the code flag of generator-based coroutines.
+const CO_ITERABLE_COROUTINE: i64 = 0x100;
+
+/// The Python helpers the walk calls to build awaitables, passed to `Plan` once.
+pub(crate) struct Glue {
+    /// `(results, keys)`: await the pending slots of an object or list, like `get_results`.
+    pub(crate) pending: Py<PyAny>,
+    /// `(executor, awaitable, type, fdl, path)`: await a completion, handling its error.
+    pub(crate) completed: Py<PyAny>,
+    /// `(executor, pending, remaining)`: settle awaitables in the background after an error.
+    pub(crate) settle: Py<PyAny>,
+    /// `types.GeneratorType`, for graphql-core's generator-based coroutine rule.
+    pub(crate) generator: Py<PyAny>,
+}
+
+/// How the walk tells whether a value is awaitable, fixed per executor at run time.
+pub(crate) enum Aw<'py> {
+    /// The executor assumes nothing is awaitable (`execute_sync`): no check at all.
+    Never,
+    /// graphql-core's own `is_awaitable`, implemented natively.
+    Default,
+    /// A hook marked as never reporting exact builtins as awaitable; it is called for the rest.
+    Hook(Obj<'py>),
+}
+
+impl<'py> Aw<'py> {
+    /// Read the mode `FastExecutor` passes: `None`, `True` or the marked hook.
+    pub(crate) fn from_py(aw: &Obj<'py>) -> Self {
+        if aw.is_none() {
+            Aw::Never
+        } else if aw.is_exact_instance_of::<PyBool>() {
+            Aw::Default
+        } else {
+            Aw::Hook(aw.clone())
+        }
+    }
+}
+
+/// A completed value, or an awaitable that will produce it.
+pub(crate) enum Slot<'py> {
+    Ready(Obj<'py>),
+    Pending(Obj<'py>),
+}
+
+impl<'py> Slot<'py> {
+    /// The value or the awaitable, whichever it is.
+    pub(crate) fn into_inner(self) -> Obj<'py> {
+        match self {
+            Slot::Ready(v) | Slot::Pending(v) => v,
+        }
+    }
+}
 
 /// One step of the response path below the root field.
 #[derive(Clone, Copy)]
@@ -27,6 +82,8 @@ pub(crate) struct Walk<'a, 'py> {
     py: Python<'py>,
     undefined: &'a Py<PyAny>,
     mapping: &'a Py<PyAny>,
+    glue: &'a Glue,
+    aw: Aw<'py>,
     executor: &'a Obj<'py>,
     /// Resolve info, path and field-details list of the root field.
     root_info: &'a Obj<'py>,
@@ -45,18 +102,19 @@ pub(crate) struct Walk<'a, 'py> {
 
 impl<'a, 'py> Walk<'a, 'py> {
     pub(crate) fn new(
-        py: Python<'py>,
-        undefined: &'a Py<PyAny>,
-        mapping: &'a Py<PyAny>,
+        plan: &'a Plan,
+        aw: Aw<'py>,
         executor: &'a Obj<'py>,
         info: &'a Obj<'py>,
         path: &'a Obj<'py>,
         fdl: &'a Obj<'py>,
     ) -> Self {
         Self {
-            py,
-            undefined,
-            mapping,
+            py: executor.py(),
+            undefined: &plan.undefined,
+            mapping: &plan.mapping,
+            glue: &plan.glue,
+            aw,
             executor,
             root_info: info,
             root_path: path,
@@ -74,17 +132,18 @@ impl<'a, 'py> Walk<'a, 'py> {
     /// An `Err` is an exception for the nearest field or item boundary (or, for anything but an
     /// `Exception`, for the caller). The root node never needs `delegate`: graphql-core handles
     /// exceptions and `None` before it reaches the hooks, and a root list is an exact list.
-    pub(crate) fn complete(&mut self, node: &'a Node, value: &Obj<'py>) -> PyResult<Obj<'py>> {
+    /// The result is `Pending` when an object or list below has awaitable slots.
+    pub(crate) fn complete(&mut self, node: &'a Node, value: &Obj<'py>) -> PyResult<Slot<'py>> {
         let py = self.py;
         match &node.kind {
-            Kind::Const(s) => return Ok(s.bind(py).clone().into_any()),
+            Kind::Const(s) => return Ok(Slot::Ready(s.bind(py).clone().into_any())),
             // Exact str/int/float/bool are never exceptions or null: skip those checks.
             Kind::Leaf {
                 fast: Fast::Builtin(leaf),
                 ..
             } => {
                 if let Some(done) = leaf_fast(*leaf, value)? {
-                    return Ok(done);
+                    return Ok(Slot::Ready(done));
                 }
             }
             _ => {}
@@ -94,7 +153,7 @@ impl<'a, 'py> Walk<'a, 'py> {
         }
         if value.is_none() || value.is(self.undefined) {
             return if node.nullable {
-                Ok(py.None().into_bound(py))
+                Ok(Slot::Ready(py.None().into_bound(py)))
             } else {
                 self.delegate(node, value)
             };
@@ -105,14 +164,15 @@ impl<'a, 'py> Walk<'a, 'py> {
             Kind::Leaf { named, fast } => {
                 if let Fast::Enum(lookup) = fast {
                     match lookup.bind(py).get_item(value) {
-                        Ok(Some(name)) => return Ok(name),
+                        Ok(Some(name)) => return Ok(Slot::Ready(name)),
                         // A miss or an unhashable value: graphql-core's own lookup decides.
                         Ok(None) => {}
                         Err(e) if e.is_instance_of::<PyTypeError>(py) => {}
                         Err(e) => return Err(e),
                     }
                 }
-                self.complete_leaf(named.bind(py), value)
+                let done = self.complete_leaf(named.bind(py), value)?;
+                self.slot(done)
             }
             Kind::Const(_) | Kind::Delegate => unreachable!("handled by `object`"),
         }
@@ -128,11 +188,11 @@ impl<'a, 'py> Walk<'a, 'py> {
 
     /// Hand an anomaly to `executor.complete_value` with the value already read, the node's
     /// GraphQL type, and the info, field-details list and path of the nearest enclosing field.
-    fn delegate(&mut self, node: &Node, value: &Obj<'py>) -> PyResult<Obj<'py>> {
+    fn delegate(&mut self, node: &Node, value: &Obj<'py>) -> PyResult<Slot<'py>> {
         let py = self.py;
         let info = self.info()?;
         let path = self.path_of(self.segs.len())?;
-        self.executor.call_method1(
+        let done = self.executor.call_method1(
             "complete_value",
             (
                 node.gql_type.bind(py),
@@ -142,42 +202,197 @@ impl<'a, 'py> Walk<'a, 'py> {
                 value,
                 py.None(),
             ),
-        )
+        )?;
+        self.slot(done)
     }
 
-    fn list(&mut self, node: &'a Node, inner: &'a Node, value: &Obj<'py>) -> PyResult<Obj<'py>> {
-        let out = PyList::empty(self.py);
+    /// Classify a value a graphql-core method returned: `Pending` if it is awaitable.
+    fn slot(&self, value: Obj<'py>) -> PyResult<Slot<'py>> {
+        Ok(if self.is_aw(&value)? {
+            Slot::Pending(value)
+        } else {
+            Slot::Ready(value)
+        })
+    }
+
+    /// Tell whether `value` is awaitable the way the executor's `is_awaitable` would. Exact
+    /// builtins never are, so they skip the check; under `Aw::Never` nothing is checked.
+    fn is_aw(&self, value: &Obj<'py>) -> PyResult<bool> {
+        let hook = match &self.aw {
+            Aw::Never => return Ok(false),
+            Aw::Default => None,
+            Aw::Hook(hook) => Some(hook),
+        };
+        if value.is_exact_instance_of::<PyString>()
+            || value.is_exact_instance_of::<PyDict>()
+            || value.is_exact_instance_of::<PyInt>()
+            || value.is_exact_instance_of::<PyList>()
+            || value.is_none()
+            || value.is_exact_instance_of::<PyBool>()
+            || value.is_exact_instance_of::<PyFloat>()
+            || value.is_exact_instance_of::<PyTuple>()
+        {
+            return Ok(false);
+        }
+        match hook {
+            Some(hook) => hook.call1((value,))?.is_truthy(),
+            None => self.default_is_awaitable(value),
+        }
+    }
+
+    /// graphql-core's `is_awaitable`: an `__await__` attribute (read on the instance, so a
+    /// `__getattr__` answers too) or a generator-based coroutine.
+    fn default_is_awaitable(&self, value: &Obj<'py>) -> PyResult<bool> {
+        if value.hasattr(intern!(self.py, "__await__"))? {
+            return Ok(true);
+        }
+        if value.get_type().is(self.glue.generator.bind(self.py)) {
+            let flags: i64 = value.getattr("gi_code")?.getattr("co_flags")?.extract()?;
+            return Ok(flags & CO_ITERABLE_COROUTINE != 0);
+        }
+        Ok(false)
+    }
+
+    /// Wrap a `Pending` completion so that its error is handled for the field or item at the
+    /// top of the segments, as `await_completed` does in `execute_field`.
+    fn wrap(&mut self, slot: Slot<'py>, gql_type: &Py<PyAny>) -> PyResult<Slot<'py>> {
+        let Slot::Pending(awaitable) = slot else {
+            return Ok(slot);
+        };
+        let path = self.path_of(self.segs.len())?;
+        let wrapped = self.glue.completed.bind(self.py).call1((
+            self.executor,
+            awaitable,
+            gql_type.bind(self.py),
+            self.fdl(),
+            path,
+        ))?;
+        Ok(Slot::Pending(wrapped))
+    }
+
+    /// The completed parent, or the awaitable of its pending `slots` (keys of an object,
+    /// indices of a list) when there are any.
+    fn finish<T>(&self, out: Obj<'py>, slots: Vec<T>) -> PyResult<Slot<'py>>
+    where
+        T: IntoPyObject<'py>,
+    {
+        if slots.is_empty() {
+            return Ok(Slot::Ready(out));
+        }
+        let slots = PyList::new(self.py, slots)?;
+        let awaitable = self.glue.pending.bind(self.py).call1((out, slots))?;
+        Ok(Slot::Pending(awaitable))
+    }
+
+    /// After an `Exception` below a parent with pending slots, settle them (and, for a list,
+    /// the awaitables among the `remaining` items) in the background, as graphql-core does
+    /// before it re-raises. Anything that is not an `Exception` just propagates.
+    fn settle(
+        &self,
+        err: &PyErr,
+        pending: Vec<Obj<'py>>,
+        remaining: Option<Obj<'py>>,
+    ) {
+        let py = self.py;
+        if matches!(self.aw, Aw::Never) || !err.is_instance_of::<PyException>(py) {
+            return;
+        }
+        if pending.is_empty() && remaining.is_none() {
+            return;
+        }
+        let Ok(pending) = PyList::new(py, pending) else {
+            return;
+        };
+        let remaining = remaining.unwrap_or_else(|| PyTuple::empty(py).into_any());
+        // A failure here must not replace the error being propagated.
+        let _ = self
+            .glue
+            .settle
+            .bind(py)
+            .call1((self.executor, pending, remaining));
+    }
+
+    fn list(&mut self, node: &'a Node, inner: &'a Node, value: &Obj<'py>) -> PyResult<Slot<'py>> {
+        let py = self.py;
+        let out = PyList::empty(py);
+        let mut slots = Vec::new();
         if let Ok(list) = value.cast_exact::<PyList>() {
-            for (index, item) in list.iter().enumerate() {
-                out.append(self.item(inner, index, &item)?)?;
-            }
+            self.items(inner, list.iter(), value, &out, &mut slots)?;
         } else if let Ok(tuple) = value.cast_exact::<PyTuple>() {
-            for (index, item) in tuple.iter().enumerate() {
-                out.append(self.item(inner, index, &item)?)?;
-            }
+            self.items(inner, tuple.iter(), value, &out, &mut slots)?;
         } else {
             // Any other iterable: graphql-core completes the list, its items come back here.
             return self.delegate(node, value);
         }
-        Ok(out.into_any())
+        self.finish(out.into_any(), slots)
+    }
+
+    /// Complete the items of the exact list or tuple `container` into `out`, recording the
+    /// indices of the pending ones in `slots`.
+    fn items(
+        &mut self,
+        inner: &'a Node,
+        items: impl Iterator<Item = Obj<'py>>,
+        container: &Obj<'py>,
+        out: &Bound<'py, PyList>,
+        slots: &mut Vec<usize>,
+    ) -> PyResult<()> {
+        for (index, item) in items.enumerate() {
+            match self.item(inner, index, &item) {
+                Ok(Slot::Ready(done)) => out.append(done)?,
+                Ok(Slot::Pending(awaitable)) => {
+                    out.append(awaitable)?;
+                    slots.push(index);
+                }
+                Err(err) => {
+                    let py = self.py;
+                    let tail = PySlice::new(py, (index + 1) as isize, isize::MAX, 1);
+                    let remaining = container.get_item(tail).ok();
+                    let pending = slots.iter().filter_map(|&i| out.get_item(i).ok()).collect();
+                    self.settle(&err, pending, remaining);
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Complete one list item inside the item boundary of `complete_list_item_value`.
-    fn item(&mut self, inner: &'a Node, index: usize, item: &Obj<'py>) -> PyResult<Obj<'py>> {
+    fn item(&mut self, inner: &'a Node, index: usize, item: &Obj<'py>) -> PyResult<Slot<'py>> {
         let depth = self.segs.len();
         self.segs.push(Seg::Item(index));
-        let done = match self.complete(inner, item) {
+        // An awaitable item is routed before the boundary, as `complete_iterable_value` does.
+        if self.is_aw(item)? {
+            let done = self.complete_awaitable_item(inner, item);
+            self.unwind(depth);
+            return done;
+        }
+        let done = match self.complete(inner, item).and_then(|slot| self.wrap(slot, &inner.gql_type))
+        {
             Ok(done) => done,
             Err(err) => {
                 self.unwind(depth + 1);
-                self.boundary(inner, err)?
+                Slot::Ready(self.boundary(inner, err)?)
             }
         };
         self.unwind(depth);
         Ok(done)
     }
 
-    fn object(&mut self, fields: &'a [Field], source: &Obj<'py>) -> PyResult<Obj<'py>> {
+    /// `executor.complete_awaitable_list_item_value(item, ...)` for the item at the top of the
+    /// segments: a coroutine that handles its own errors.
+    fn complete_awaitable_item(&mut self, inner: &Node, item: &Obj<'py>) -> PyResult<Slot<'py>> {
+        let py = self.py;
+        let info = self.info()?;
+        let path = self.path_of(self.segs.len())?;
+        let awaitable = self.executor.call_method1(
+            "complete_awaitable_list_item_value",
+            (item, inner.gql_type.bind(py), self.fdl(), info, path, py.None()),
+        )?;
+        Ok(Slot::Pending(awaitable))
+    }
+
+    fn object(&mut self, fields: &'a [Field], source: &Obj<'py>) -> PyResult<Slot<'py>> {
         let py = self.py;
         let as_dict = source.cast_exact::<PyDict>().ok();
         let is_map = if as_dict.is_some() {
@@ -186,6 +401,7 @@ impl<'a, 'py> Walk<'a, 'py> {
             self.is_mapping(source)
         };
         let out = PyDict::new(py);
+        let mut slots: Vec<Bound<'py, PyString>> = Vec::new();
         for field in fields {
             if let Kind::Const(s) = &field.node.kind {
                 out.set_item(field.key.bind(py), s.bind(py))?;
@@ -198,20 +414,34 @@ impl<'a, 'py> Walk<'a, 'py> {
                 // and goes to the parent untouched, as in `execute_fields`.
                 let done = self.execute_field(field, source);
                 self.unwind(depth);
-                done?
+                done.and_then(|done| self.slot(done))
             } else {
                 match self.field(field, source, as_dict, &is_map) {
-                    Ok(done) => done,
+                    Ok(done) => Ok(done),
                     Err(err) => {
                         self.unwind(depth + 1);
-                        self.boundary(&field.node, err)?
+                        self.boundary(&field.node, err).map(Slot::Ready)
                     }
                 }
             };
             self.unwind(depth);
-            out.set_item(field.key.bind(py), done)?;
+            match done {
+                Ok(Slot::Ready(done)) => out.set_item(field.key.bind(py), done)?,
+                Ok(Slot::Pending(awaitable)) => {
+                    out.set_item(field.key.bind(py), awaitable)?;
+                    slots.push(field.key.bind(py).clone());
+                }
+                Err(err) => {
+                    let pending = slots
+                        .iter()
+                        .filter_map(|key| out.get_item(key).ok().flatten())
+                        .collect();
+                    self.settle(&err, pending, None);
+                    return Err(err);
+                }
+            }
         }
-        Ok(out.into_any())
+        self.finish(out.into_any(), slots)
     }
 
     /// Resolve and complete a field with graphql-core's own `executor.execute_field`, called as
@@ -232,14 +462,14 @@ impl<'a, 'py> Walk<'a, 'py> {
     }
 
     /// Read a field the way `default_field_resolver` does, then complete it: the body of the
-    /// `try` in `execute_field`.
+    /// `try` in `execute_field`. An awaitable read goes to `complete_awaitable_value`.
     fn field(
         &mut self,
         field: &'a Field,
         source: &Obj<'py>,
         as_dict: Option<&Bound<'py, PyDict>>,
         is_map: &PyResult<bool>,
-    ) -> PyResult<Obj<'py>> {
+    ) -> PyResult<Slot<'py>> {
         let py = self.py;
         let name = field.name.bind(py);
         let raw = match (as_dict, is_map) {
@@ -252,14 +482,32 @@ impl<'a, 'py> Walk<'a, 'py> {
                 Err(e) => return Err(e),
             },
         };
-        match raw {
+        let value = match raw {
             Some(v) if v.is_callable() => {
                 let info = self.info()?;
-                self.complete(&field.node, &v.call1((info,))?)
+                v.call1((info,))?
             }
-            Some(v) => self.complete(&field.node, &v),
-            None => self.complete(&field.node, py.None().bind(py)),
+            Some(v) => v,
+            None => py.None().into_bound(py),
+        };
+        if self.is_aw(&value)? {
+            let info = self.info()?;
+            let path = self.path_of(self.segs.len())?;
+            let awaitable = self.executor.call_method1(
+                "complete_awaitable_value",
+                (
+                    field.node.gql_type.bind(py),
+                    field.fdl.bind(py),
+                    info,
+                    path,
+                    &value,
+                    py.None(),
+                ),
+            )?;
+            return Ok(Slot::Pending(awaitable));
         }
+        let slot = self.complete(&field.node, &value)?;
+        self.wrap(slot, &field.node.gql_type)
     }
 
     /// The boundary of `execute_field` / `complete_list_item_value`: an `Exception` goes to

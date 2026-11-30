@@ -8,14 +8,21 @@ and call-counting resolvers are never shared between the two runs. Every attribu
 two runs must also read and resolve exactly the same things in the same order. A custom resolver
 reads the field like ``default_field_resolver`` and raises when the value is an exception, so
 objects mix native and delegated fields.
+
+The async test runs ``graphql.execute`` on the same kind of data where some values are awaitables
+(settling at once or after a loop turn, or raising) and custom resolvers may be ``async def``,
+with graphql-core's own ``is_awaitable`` and with a marked hook. How often an ``is_awaitable``
+hook is called is not compared: graphql-core also asks about values the native walk skips.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import inspect
 import json
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from dataclasses import make_dataclass
 from decimal import Decimal
 from functools import cache, lru_cache
@@ -29,9 +36,11 @@ from graphql import (
     GraphQLSchema,
     build_schema,
     default_field_resolver,
+    execute,
     execute_sync,
     parse,
 )
+from graphql.pyutils import is_awaitable
 from graphql_core_speedups import FastExecutor
 from hypothesis import event, example, given, settings
 from hypothesis import strategies as st
@@ -128,8 +137,12 @@ def _pet_type(value: Any) -> Any:
 _LOG: list[list[str]] = [[]]  # the log of the run in progress, for the custom resolvers
 
 
-def _resolver() -> Any:
+def _resolver(mode: str) -> Any:
     """Build a custom resolver: read like the default one, log the call, raise exceptions.
+
+    Args:
+        mode: ``"sync"`` for a plain function, ``"async"`` for a coroutine function that awaits
+            nothing and ``"sleep"`` for one that waits a loop turn before returning.
 
     Returns:
         The resolver function.
@@ -143,12 +156,27 @@ def _resolver() -> Any:
             raise value
         return value
 
-    return resolve
+    if mode == "sync":
+        return resolve
+
+    async def resolve_async(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Run ``resolve`` in a coroutine, after a loop turn in ``"sleep"`` mode."""
+        value = resolve(source, info)
+        if mode == "sleep":
+            await asyncio.sleep(0)
+        # An async function returns a settled value, not an awaitable (its text form would
+        # carry an address); the awaitable is awaited, as an ``await`` in the body would.
+        return await value if isinstance(value, _Awaited) else value
+
+    return resolve_async
 
 
 @lru_cache(maxsize=1024)
 def schema_for(
-    sdl: str, custom: bool = False, resolvers: frozenset[tuple[str, str]] = frozenset()
+    sdl: str,
+    custom: bool = False,
+    resolvers: frozenset[tuple[str, str]] = frozenset(),
+    mode: str = "sync",
 ) -> GraphQLSchema:
     """Build (once per distinct SDL, flavour and resolver set) the schema.
 
@@ -159,6 +187,7 @@ def schema_for(
         custom: Whether ``Slug`` and ``PetType`` get their own ``coerce_output_value``, which
             makes them generic native leaves instead of the built-in fast paths.
         resolvers: The ``(type, field)`` pairs that get a custom resolver.
+        mode: The kind of custom resolver, see ``_resolver``.
 
     Returns:
         The schema.
@@ -168,13 +197,13 @@ def schema_for(
         schema.type_map["Slug"].coerce_output_value = _slug  # type: ignore[attr-defined]
         schema.type_map["PetType"].coerce_output_value = _pet_type  # type: ignore[attr-defined]
     for tname, fname in resolvers:
-        schema.type_map[tname].fields[fname].resolve = _resolver()  # type: ignore[attr-defined]
+        schema.type_map[tname].fields[fname].resolve = _resolver(mode)  # type: ignore[attr-defined]
     return schema
 
 
 # --- data descriptions ---------------------------------------------------------------------------
 # ("lit", value) | ("exc", message) | ("call", desc) | ("seq", style, [desc])
-# | ("obj", type, style, {field: desc}, dropped_fields)
+# | ("obj", type, style, {field: desc}, dropped_fields) | ("aw", sleeps, desc)
 
 
 def _lit(values: st.SearchStrategy[Any]) -> st.SearchStrategy[Desc]:
@@ -203,35 +232,65 @@ _INVALID = {
 }
 
 
+def _awaitable(
+    base: st.SearchStrategy[Desc],
+    aw: bool,
+    direct: st.SearchStrategy[Desc] | None = None,
+) -> st.SearchStrategy[Desc]:
+    """Let a described value, about one time in three, arrive as an awaitable.
+
+    Args:
+        base: The strategy of the values that may be awaited (a callable is not: its text
+            form carries an address, which differs between runs).
+        aw: Whether awaitables may be drawn at all.
+        direct: The strategy of the values that may also arrive directly, ``base`` by default.
+
+    Returns:
+        ``direct`` itself, or a mix of ``direct`` and awaitables of ``base`` values.
+    """
+    direct = base if direct is None else direct
+    if not aw:
+        return direct
+    awaited = st.tuples(st.booleans(), base).map(lambda t: ("aw", *t))
+    return st.one_of(direct, direct, awaited)
+
+
 @cache
-def _value(ftype: str, bad: bool) -> st.SearchStrategy[Desc]:
+def _value(ftype: str, bad: bool, aw: bool = False) -> st.SearchStrategy[Desc]:
     """Strategy for the description of a value of a field type.
 
     Args:
         ftype: A leaf kind, an object type name or ``"[Object]"``.
         bad: Whether invalid and edge values may be drawn (about 20 %).
+        aw: Whether values may be awaitables.
 
     Returns:
         The strategy.
     """
     if ftype.startswith("["):
-        return _seq(ftype[1:-1], bad)
+        return _awaitable(_seq(ftype[1:-1], bad, aw), aw)
     if ftype in SHAPE:
-        return _source(ftype, bad)
+        return _source(ftype, bad, aw)
     valid = _lit(_VALID[ftype])
     if not bad:
-        return valid
-    extras = st.one_of(_lit(_INVALID[ftype]), _NONE, _EXC, valid.map(lambda d: ("call", d)))
-    return st.one_of(valid, valid, valid, valid, extras)
+        return _awaitable(valid, aw)
+    odd = st.one_of(_lit(_INVALID[ftype]), _NONE, _EXC)
+    extras = st.one_of(odd, valid.map(lambda d: ("call", d)))
+    return _awaitable(
+        st.one_of(valid, valid, valid, valid, odd),
+        aw,
+        st.one_of(valid, valid, valid, valid, extras),
+    )
 
 
 @cache
-def _object(tname: str, bad: bool) -> st.SearchStrategy[Desc]:
+def _object(tname: str, bad: bool, aw: bool = False) -> st.SearchStrategy[Desc]:
     """Strategy for a valid object source (dataclass, dict, namespace or Mapping).
 
     Args:
         tname: The object type name.
         bad: Whether its field values (and missing fields) may be invalid or edge cases.
+        aw: Whether field values may be awaitables.
 
     Returns:
         The strategy.
@@ -241,27 +300,27 @@ def _object(tname: str, bad: bool) -> st.SearchStrategy[Desc]:
     if bad:
         missing = st.frozensets(st.sampled_from(names), min_size=1, max_size=2)
         drops = st.one_of(drops, drops, drops, missing)
-    fields = st.fixed_dictionaries({f: _value(t, bad) for f, t in SHAPE[tname]})
+    fields = st.fixed_dictionaries({f: _value(t, bad, aw) for f, t in SHAPE[tname]})
     return st.tuples(st.sampled_from(("dataclass", "dict", "ns", "map")), fields, drops).map(
         lambda t: ("obj", tname, *t)
     )
 
 
 @cache
-def _source(tname: str, bad: bool) -> st.SearchStrategy[Desc]:
+def _source(tname: str, bad: bool, aw: bool = False) -> st.SearchStrategy[Desc]:
     """Strategy for an object source: a valid object or, when ``bad``, an invalid source."""
-    good = _object(tname, bad)
+    good = _object(tname, bad, aw)
     if not bad:
-        return good
+        return _awaitable(good, aw)
     invalid = st.one_of(_NONE, _lit(st.sampled_from([5, "x"])), _EXC)
-    return st.one_of(good, good, good, good, invalid)
+    return _awaitable(st.one_of(good, good, good, good, invalid), aw)
 
 
 @cache
-def _seq(tname: str, bad: bool) -> st.SearchStrategy[Desc]:
+def _seq(tname: str, bad: bool, aw: bool = False) -> st.SearchStrategy[Desc]:
     """Strategy for a list of ``tname`` sources: list, tuple, generator, None or a str."""
     cap = 3 if tname == "Pet" else 4
-    items = st.lists(_source(tname, bad), max_size=cap)
+    items = st.lists(_source(tname, bad, aw), max_size=cap)
     styles = ("list", "tuple", "gen") if bad else ("list", "tuple")
     good = st.tuples(st.sampled_from(styles), items).map(lambda t: ("seq", *t))
     if not bad:
@@ -272,6 +331,9 @@ def _seq(tname: str, bad: bool) -> st.SearchStrategy[Desc]:
 # One example in three is clean, so native-complete runs are common even with many slots. The
 # root value itself is always a valid object: an invalid root only exercises graphql-core.
 ROOTS = st.one_of(_object("Query", False), _object("Query", True), _object("Query", True))
+ROOTS_AW = st.one_of(
+    _object("Query", False, True), _object("Query", True, True), _object("Query", True, True)
+)
 
 _FIELD_NAMES = frozenset(f for fs in SHAPE.values() for f, _ in fs)
 
@@ -295,6 +357,37 @@ class _Logged:
             label = object.__getattribute__(self, "_label")
             object.__getattribute__(self, "_log").append(f"read {label}.{name}")
         return object.__getattribute__(self, name)
+
+
+class _Awaited:
+    """An awaitable (not a coroutine) that settles with a described value or raises it."""
+
+    def __init__(self, sleeps: bool, value: Any, log: list[str], label: str) -> None:
+        """Store what to settle with.
+
+        Args:
+            sleeps: Whether to wait one loop turn first.
+            value: The value; an exception instance is raised instead of returned.
+            log: The run's log.
+            label: The position of this value in the description.
+        """
+        self._sleeps, self._value, self._log, self._label = sleeps, value, log, label
+
+    def __await__(self) -> Generator[Any, None, Any]:
+        """Settle, recording that the awaitable ran.
+
+        Returns:
+            The value.
+
+        Raises:
+            Exception: The value, if it is an exception.
+        """
+        if self._sleeps:
+            yield from asyncio.sleep(0).__await__()
+        self._log.append(f"await {self._label}")
+        if isinstance(self._value, Exception):
+            raise self._value
+        return self._value
 
 
 class _Ns(_Logged, SimpleNamespace):
@@ -364,6 +457,8 @@ def _build(d: Desc, log: list[str], label: str) -> Any:
         return copy.deepcopy(d[1])
     if tag == "exc":
         return Exception(d[1])
+    if tag == "aw":
+        return _Awaited(d[1], _build(d[2], log, label), log, label)
     if tag == "call":
 
         def resolve(info: GraphQLResolveInfo[Any], **_: Any) -> Any:
@@ -514,6 +609,99 @@ def test_fast_matches_plain(
         event("native-with-errors")
     if done and not propagate:
         event("native-no-propagation" + ("-with-errors" if "errors" in fast else ""))
+    assert fast == plain
+    assert json.dumps(fast) == json.dumps(plain)
+    assert fast_log == plain_log
+
+
+def _marked_hook(value: Any) -> bool:
+    """An ``is_awaitable`` hook that is False for exact builtins, and says so."""
+    return is_awaitable(value)
+
+
+_marked_hook.__graphql_speedups__ = ("is_awaitable", "builtins_not_awaitable")  # type: ignore[attr-defined]
+
+
+async def _run_async(
+    schema: GraphQLSchema,
+    document: DocumentNode,
+    root: Desc,
+    fast: bool,
+    hook: Any,
+) -> tuple[Any, list[str]]:
+    """Execute with ``graphql.execute`` on fresh data; return the result and the run log.
+
+    The loop is given a few turns afterwards so that work settled in the background (after a
+    synchronous error) has run before the log is read.
+    """
+    value, log = materialize(root)
+    _LOG[0] = log
+    kwargs: dict[str, Any] = {"executor_class": FastExecutor} if fast else {}
+    if hook is not None:
+        kwargs["is_awaitable"] = hook
+    result = execute(schema, document, value, **kwargs)
+    if inspect.isawaitable(result):
+        result = await result
+    for _ in range(10):
+        await asyncio.sleep(0)
+    return result.formatted, log
+
+
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=0,
+    root=_valid_root(),
+    custom=False,
+    propagate=True,
+    resolvers=MIXED,
+    mode="sleep",
+    hook=None,
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=2,
+    root=_valid_root(),
+    custom=True,
+    propagate=False,
+    resolvers=PLAIN,
+    mode="async",
+    hook=_marked_hook,
+)
+@given(
+    flags=st.tuples(*[st.booleans()] * N_FLAGS),
+    doc_index=st.integers(0, len(DOCS) - 1),
+    root=ROOTS_AW,
+    custom=st.booleans(),
+    propagate=st.booleans(),
+    resolvers=RESOLVERS,
+    mode=st.sampled_from(("sync", "async", "sleep")),
+    hook=st.sampled_from((None, _marked_hook)),
+)
+def test_fast_matches_plain_async(
+    flags: tuple[bool, ...],
+    doc_index: int,
+    root: Desc,
+    custom: bool,
+    propagate: bool,
+    resolvers: frozenset[tuple[str, str]],
+    mode: str,
+    hook: Any,
+) -> None:
+    """Under ``execute``, with awaitable values and async resolvers, results and logs are equal."""
+    schema = schema_for(sdl_for(flags, custom), custom, resolvers, mode)
+    document = (DOCS if propagate else DOCS_NO_PROPAGATION)[doc_index]
+    plain, plain_log = asyncio.run(_run_async(schema, document, root, False, hook))
+    before = native_probe.snapshot()
+    fast, fast_log = asyncio.run(_run_async(schema, document, root, True, hook))
+    after = native_probe.snapshot()
+    done = after["native_completions"] - before["native_completions"]
+    event("fallback-only" if not done else "native")
+    if done and resolvers and mode != "sync":
+        event("native-with-async-resolvers")
+    if done and any(line.startswith("await") for line in fast_log):
+        event("native-with-awaited-values")
+    if done and "errors" in fast:
+        event("native-with-errors")
     assert fast == plain
     assert json.dumps(fast) == json.dumps(plain)
     assert fast_log == plain_log

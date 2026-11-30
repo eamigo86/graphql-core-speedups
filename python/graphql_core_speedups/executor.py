@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 import warnings
 from collections.abc import Mapping
-from types import ModuleType
+from contextlib import suppress
+from types import GeneratorType, ModuleType
 from typing import Any
 
 import graphql
@@ -55,6 +56,8 @@ try:
     from graphql.execution.collect_fields import FieldDetailsList, collect_fields, collect_subfields
     from graphql.execution.execute import assume_not_awaitable
     from graphql.execution.executor import default_field_resolver
+    from graphql.pyutils import gather_with_cancel
+    from graphql.pyutils import is_awaitable as default_is_awaitable
 except ImportError as exc:
     _problem = f"graphql-core {graphql.__version__} lacks an internal it needs ({exc})"
 else:
@@ -90,6 +93,104 @@ _DELEGATE = ("delegate",)
 
 ABORT = object()
 """Returned by ``Plan.complete`` for a root list that is not an exact list or tuple."""
+
+_HOOK_MARKER = ("is_awaitable", "builtins_not_awaitable")
+"""``hook.__graphql_speedups__`` of an ``is_awaitable`` hook that is False for exact builtins."""
+_UNSUPPORTED = object()
+
+
+def _awaitable_mode(hook: Any) -> Any:
+    """Classify an executor's ``is_awaitable`` for the native walk.
+
+    Args:
+        hook: The executor's ``is_awaitable``.
+
+    Returns:
+        None for the ``execute_sync`` sentinel (nothing is checked), True for graphql-core's
+        own ``is_awaitable`` (the walk checks natively), the hook itself when it carries the
+        exact marker ``("is_awaitable", "builtins_not_awaitable")``, else ``_UNSUPPORTED``.
+    """
+    if hook is assume_not_awaitable:
+        return None
+    if hook is default_is_awaitable:
+        return True
+    try:
+        marker = getattr(hook, "__graphql_speedups__", None)
+    except Exception:  # a hostile attribute lookup just means "unmarked"
+        return _UNSUPPORTED
+    if (
+        type(marker) is tuple
+        and len(marker) == len(_HOOK_MARKER)
+        and all(type(m) is str for m in marker)
+        and marker == _HOOK_MARKER
+    ):
+        return hook
+    return _UNSUPPORTED
+
+
+async def _await_pending(results: Any, keys: list[Any]) -> Any:
+    """Await the pending slots of a native object (keys) or list (indices) and fill them in.
+
+    The body of graphql-core's ``get_results`` and ``get_completed_results``: one slot is
+    awaited alone, several together with ``gather_with_cancel``.
+
+    Args:
+        results: The dict or list holding the awaitables at ``keys``.
+        keys: The pending keys or indices, in order.
+
+    Returns:
+        ``results``, with every pending slot replaced by its value.
+    """
+    if len(keys) == 1:
+        key = keys[0]
+        results[key] = await results[key]
+    else:
+        awaited = await gather_with_cancel(*(results[key] for key in keys))
+        for key, value in zip(keys, awaited, strict=True):
+            results[key] = value
+    return results
+
+
+async def _await_completed(
+    executor: Any, completed: Any, return_type: Any, field_details_list: Any, path: Path
+) -> Any:
+    """Await a completion and handle its error for the field or item, as ``execute_field`` does.
+
+    Args:
+        executor: The executor.
+        completed: The awaitable returned by completing the value.
+        return_type: The type of the field or item.
+        field_details_list: The field-details list of the field.
+        path: The response path of the field or item.
+
+    Returns:
+        The completed value, or None when the error was handled by ``handle_field_error``.
+    """
+    try:
+        return await completed
+    except Exception as raw_error:  # graphql-core handles every Exception here
+        executor.handle_field_error(raw_error, return_type, field_details_list, path)
+        return None
+
+
+def _settle(executor: Any, pending: list[Any], remaining: Any) -> None:
+    """Settle pending awaitables in the background after a synchronous error.
+
+    Mirrors the ``except`` blocks of ``execute_fields`` and ``complete_iterable_value``.
+
+    Args:
+        executor: The executor.
+        pending: The awaitables already created for earlier slots.
+        remaining: The items not yet visited; their awaitables are settled too.
+    """
+    with suppress(Exception):
+        pending.extend(item for item in remaining if executor.is_awaitable(item))
+    if pending:
+        executor.settle_in_background(pending)
+
+
+_GLUE = (_await_pending, _await_completed, _settle, GeneratorType)
+"""The helpers ``Plan`` calls to build awaitables."""
 
 _LEAF_KINDS: dict[Any, str] = {
     serialize_int: "int",
@@ -241,10 +342,17 @@ class FastExecutor(IncrementalExecutor):
     graphql-core fields: the walk reads the plain fields itself and hands each field with a
     custom resolver, arguments or a type it cannot complete to ``execute_field``.
 
+    Async execution is native too: an object or list whose slots hold awaitables returns an
+    awaitable that fills them in, as graphql-core's ``execute_fields`` does. That needs an
+    ``is_awaitable`` that is the ``execute_sync`` sentinel, graphql-core's own, or a hook marked
+    ``__graphql_speedups__ = ("is_awaitable", "builtins_not_awaitable")``, which promises to
+    be False for exact ``str``, ``int``, ``float``, ``bool``, ``None``, ``list``, ``dict`` and
+    ``tuple`` values (the walk never asks about those).
+
     The native path hooks ``complete_object_value`` and ``complete_list_value``. An executor
-    that cannot use it (async, middleware, custom field resolver, abort signal, non-static
-    document, a class overriding a method the native path skips) or whose operation has no
-    native plan anywhere is turned into a
+    that cannot use it (an unmarked ``is_awaitable``, middleware, custom field resolver, abort
+    signal, non-static document, a class overriding a method the native path skips) or whose
+    operation has no native plan anywhere is turned into a
     derived fallback class, whose hooks are graphql-core's own (or the next ones in the MRO
     behind ``FastExecutor``), so it pays no override cost. Subclasses are swapped too, unless
     they override a hook themselves: such a subclass keeps the hook, because its override
@@ -261,9 +369,11 @@ class FastExecutor(IncrementalExecutor):
         super().__init__(*args, **kwargs)
         # Shared with sub-executors, which are shallow copies.
         self._plans: dict[tuple[int, int], tuple[FieldDetailsList, Any]] = {}
+        # The graphql-core internals the classification needs exist only with the native path.
+        self._aw = _awaitable_mode(self.is_awaitable) if _native is not None else _UNSUPPORTED
         self._fast = (
             _native is not None
-            and self.is_awaitable is assume_not_awaitable
+            and self._aw is not _UNSUPPORTED
             and (self.middleware_manager is None or not self.middleware_manager.middlewares)
             and not _overrides_skipped(type(self))
             and self.field_resolver is default_field_resolver
@@ -391,7 +501,7 @@ class FastExecutor(IncrementalExecutor):
                 entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
             )
             if plan is not None:
-                completed = plan.complete(result, self, info, path, field_details_list)
+                completed = plan.complete(result, self, info, path, field_details_list, self._aw)
                 if completed is not ABORT:
                     return completed  # type: ignore[no-any-return]
         return _complete_object_value(
@@ -428,7 +538,7 @@ class FastExecutor(IncrementalExecutor):
                 entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
             )
             if plan is not None:
-                completed = plan.complete(result, self, info, path, field_details_list)
+                completed = plan.complete(result, self, info, path, field_details_list, self._aw)
                 if completed is not ABORT:
                     return completed  # type: ignore[no-any-return]
         return _complete_list_value(
@@ -461,7 +571,7 @@ class FastExecutor(IncrementalExecutor):
         spec = self._spec(return_type, fdl)
         if spec is None or _native is None:
             return None
-        return _native.Plan(spec, Undefined, Mapping, ABORT)
+        return _native.Plan(spec, Undefined, Mapping, ABORT, _GLUE)
 
     def _spec(self, type_: GraphQLOutputType, fdl: FieldDetailsList) -> tuple[Any, ...] | None:
         """Describe a type and its selection as nested tuples, or None if not eligible.

@@ -6,10 +6,11 @@ import asyncio
 import inspect
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Mapping
+import types
+from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping
 from decimal import Decimal
 from enum import Enum
-from typing import Any
+from typing import Any, TypeGuard
 
 import graphql
 import graphql_core_speedups.executor as executor_module
@@ -27,6 +28,7 @@ from graphql.execution.middleware import MiddlewareManager
 from graphql_core_speedups import FastExecutor
 
 from bench import large_response, small_query
+from tests.upstream import native_probe
 
 SDL = """
 enum Color { RED GREEN }
@@ -584,13 +586,13 @@ def test_leaf_list_alone_does_not_keep_the_hook(monkeypatch: pytest.MonkeyPatch)
     assert all(has_core_hooks(e) for e in created)
 
 
-def test_async_and_middleware_are_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Async resolvers and middleware disable the native path and drop the hook."""
+def test_middleware_is_swapped_and_async_execution_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Middleware disables the native path and drops the hook; async execution keeps both."""
     created = capture_executors(monkeypatch)
     test_async_execution_matches()
     test_middleware()
     assert len(created) == 2  # one FastExecutor per scenario
-    assert all(has_core_hooks(e) for e in created)
+    assert [has_core_hooks(e) for e in created] == [False, True]
 
 
 def test_subclass_overriding_a_hook_is_never_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1109,7 +1111,11 @@ def test_subclass_overriding_a_non_hook_method_is_swapped(monkeypatch: pytest.Mo
 
 
 def test_strawberry_shaped_subclass_is_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A non-sentinel is_awaitable (as Strawberry passes) makes a subclass non-native, swapped."""
+    """An unmarked custom is_awaitable (as Strawberry passes) makes a subclass non-native."""
+
+    def custom_is_awaitable(value: Any) -> TypeGuard[Awaitable[Any]]:
+        """Tell whether a value is awaitable, as a framework's own hook would."""
+        return graphql.pyutils.is_awaitable(value)
 
     class Mine(FastExecutor):
         """A subclass that only changes how resolve infos are built."""
@@ -1126,7 +1132,7 @@ def test_strawberry_shaped_subclass_is_swapped(monkeypatch: pytest.MonkeyPatch) 
         document,
         TREE,
         executor_class=Mine,
-        is_awaitable=graphql.pyutils.is_awaitable,
+        is_awaitable=custom_is_awaitable,
     )
     assert isinstance(mine, ExecutionResult)
     assert mine.formatted == plain.formatted
@@ -1371,3 +1377,470 @@ def test_mixed_objects_in_lists_and_nested() -> None:
     schema = mixed_schema({"Item.label": label_of})
     root = {"items": [ITEM, None, {**ITEM, "id": 8}], "item": ITEM}
     run(schema, "{ items { id label kid { n } } item { label other kids { n } } }", root)
+
+
+# --- awaitables and is_awaitable hooks ---------------------------------------------------------
+
+
+class Later:
+    """An awaitable that is not a coroutine: it settles after one loop turn."""
+
+    def __init__(self, value: object, log: list[str] | None = None, name: str = "") -> None:
+        """Store what to settle with.
+
+        Args:
+            value: The result; an exception instance is raised instead of returned.
+            log: Where to record that the awaitable ran, if given.
+            name: The name recorded.
+        """
+        self.value, self.log, self.name = value, log, name
+
+    def __await__(self) -> Generator[Any, None, Any]:
+        """Wait one loop turn, record the run, then return or raise the value.
+
+        Returns:
+            The value.
+
+        Raises:
+            BaseException: The value, when it is an exception.
+        """
+        yield from asyncio.sleep(0).__await__()
+        if self.log is not None:
+            self.log.append(f"awaited {self.name}")
+        if isinstance(self.value, BaseException):
+            raise self.value
+        return self.value
+
+
+def marked_hook() -> Callable[[Any], TypeGuard[Awaitable[Any]]]:
+    """Build an ``is_awaitable`` hook carrying the marker of a builtin-skipping hook.
+
+    Returns:
+        The hook, which also records the type of every value it is asked about in ``seen``.
+    """
+    seen: list[type] = []
+
+    def hook(value: Any) -> TypeGuard[Awaitable[Any]]:
+        """Tell whether a value is awaitable, like graphql-core does."""
+        seen.append(type(value))
+        return graphql.pyutils.is_awaitable(value)
+
+    hook.__graphql_speedups__ = ("is_awaitable", "builtins_not_awaitable")  # type: ignore[attr-defined]
+    hook.seen = seen  # type: ignore[attr-defined]
+    return hook
+
+
+@pytest.fixture
+def probe() -> Iterator[Callable[[], dict[str, int]]]:
+    """Count native usage for one test.
+
+    Yields:
+        A function returning the counters accumulated since the test started.
+    """
+    native_probe.install()
+    before = native_probe.snapshot()
+    yield lambda: {k: v - before[k] for k, v in native_probe.snapshot().items()}
+    native_probe.uninstall()
+
+
+def run_async(
+    schema: GraphQLSchema,
+    query: str,
+    build: Callable[[list[str]], object],
+    hook: Callable[[Any], TypeGuard[Awaitable[Any]]] | None = None,
+) -> tuple[ExecutionResult, list[str]]:
+    """Run ``graphql.execute`` plainly and with FastExecutor; require equal results and logs.
+
+    The context value is the log: resolvers and ``Later`` values append to it, and the loop is
+    given time to settle background work before the log is read.
+
+    Args:
+        schema: The schema.
+        query: The query text.
+        build: Builds fresh root data, given the log.
+        hook: The ``is_awaitable`` hook for both executors, or None for graphql-core's own.
+
+    Returns:
+        The FastExecutor result and its log.
+    """
+    document = parse(query)
+
+    async def go(fast: bool) -> tuple[ExecutionResult, list[str]]:
+        """Execute once on fresh data."""
+        log: list[str] = []
+        extra: dict[str, Any] = {"executor_class": FastExecutor} if fast else {}
+        if hook is not None:
+            extra["is_awaitable"] = hook
+        result = graphql.execute(schema, document, build(log), context_value=log, **extra)
+        if inspect.isawaitable(result):
+            result = await result
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return result, log
+
+    plain, plain_log = asyncio.run(go(False))
+    fast, fast_log = asyncio.run(go(True))
+    assert fast.formatted == plain.formatted
+    assert errors_of(fast) == errors_of(plain)
+    assert fast_log == plain_log
+    return fast, fast_log
+
+
+def test_async_execute_runs_plain_fields_natively(
+    probe: Callable[[], dict[str, int]],
+) -> None:
+    """execute() (graphql-core's own hook) no longer disables the native path."""
+    result, _ = run_async(make_schema(), "{ node { s i nodes { s } } }", lambda log: TREE)
+    assert result.errors is None
+    assert probe()["eligible_executors"] == 1
+    assert probe()["native_completions"] > 0
+
+
+def test_marked_hook_is_native_and_skips_builtins(probe: Callable[[], dict[str, int]]) -> None:
+    """A marked hook is native and is never asked about exact builtin values."""
+    hook, plain_hook = marked_hook(), marked_hook()
+    document = parse("{ node { s i f b nodes { s ints } node { s } } }")
+    schema = make_schema()
+    plain = graphql.execute(schema, document, TREE, is_awaitable=plain_hook)
+    result = graphql.execute(schema, document, TREE, is_awaitable=hook, executor_class=FastExecutor)
+    assert isinstance(result, ExecutionResult)
+    assert isinstance(plain, ExecutionResult)
+    assert result.formatted == plain.formatted
+    assert probe()["eligible_executors"] == 1
+    assert probe()["native_completions"] > 0
+    # graphql-core itself asks about the root field's dicts; the walk asks about nothing below.
+    assert set(hook.seen) <= {dict}  # type: ignore[attr-defined]
+    assert len(hook.seen) < len(plain_hook.seen)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        ["is_awaitable", "builtins_not_awaitable"],
+        ("is_awaitable", "builtins_awaitable"),
+        ("is_awaitable",),
+        ("is_awaitable", "builtins_not_awaitable", "extra"),
+        "builtins_not_awaitable",
+        None,
+    ],
+    ids=["list", "wrong-value", "short", "long", "str", "none"],
+)
+def test_unmarked_or_malformed_hook_stays_non_native(
+    marker: object, probe: Callable[[], dict[str, int]]
+) -> None:
+    """Only the exact marker makes a custom hook eligible; anything else is graphql-core's."""
+
+    def hook(value: Any) -> TypeGuard[Awaitable[Any]]:
+        """Tell whether a value is awaitable."""
+        return graphql.pyutils.is_awaitable(value)
+
+    hook.__graphql_speedups__ = marker  # type: ignore[attr-defined]
+    document = parse("{ node { s i } }")
+    plain = graphql.execute(make_schema(), document, TREE, is_awaitable=hook)
+    result = graphql.execute(
+        make_schema(), document, TREE, is_awaitable=hook, executor_class=FastExecutor
+    )
+    assert isinstance(result, ExecutionResult)
+    assert isinstance(plain, ExecutionResult)
+    assert result.formatted == plain.formatted
+    assert probe()["eligible_executors"] == 0
+    assert probe()["native_completions"] == 0
+
+
+def test_str_subclass_marker_is_not_the_marker() -> None:
+    """The marker is validated by exact type, so a str subclass with the right text is rejected."""
+
+    class Text(str):
+        """A str subclass."""
+
+    def hook(value: Any) -> TypeGuard[Awaitable[Any]]:
+        """Tell whether a value is awaitable."""
+        return graphql.pyutils.is_awaitable(value)
+
+    hook.__graphql_speedups__ = (Text("is_awaitable"), "builtins_not_awaitable")  # type: ignore[attr-defined]
+    document = parse("{ node { s } }")
+    created: list[FastExecutor] = []
+    original = FastExecutor.__init__
+
+    def spy(self: FastExecutor, *args: Any, **kwargs: Any) -> None:
+        """Build the executor and record it."""
+        original(self, *args, **kwargs)
+        created.append(self)
+
+    FastExecutor.__init__ = spy  # type: ignore[method-assign]
+    try:
+        graphql.execute(
+            make_schema(), document, TREE, is_awaitable=hook, executor_class=FastExecutor
+        )
+    finally:
+        FastExecutor.__init__ = original  # type: ignore[method-assign]
+    assert not created[0]._fast
+
+
+AWAITABLE_QUERY = "{ node { i s nn node { s } nodes { s } } }"
+
+
+@pytest.mark.parametrize("hook", [None, "marked"], ids=["default", "marked"])
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"i": Later(1), "s": Later("a"), "nn": Later("n")},
+        {"i": Later(ValueError("bad")), "s": Later(None), "nn": "n"},
+        {"i": 1, "s": "a", "nn": Later(ValueError("fatal"))},
+        {"i": 1, "s": "a", "nn": Later(None)},
+        {"i": Later("not an int"), "s": 3, "nn": "n", "node": Later({"s": Later("deep")})},
+        {"nn": "n", "node": Later({"s": Later(ValueError("deep"))}), "nodes": Later([{"s": "x"}])},
+        {"nn": "n", "nodes": [Later({"s": "a"}), {"s": Later("b")}, None, Later(None)]},
+        {"nn": "n", "nodes": [Later(ValueError("item")), {"s": "b"}]},
+    ],
+    ids=[
+        "values",
+        "errors-and-null",
+        "non-null-error",
+        "non-null-none",
+        "bad-leaf-and-nested",
+        "nested-error",
+        "list-items",
+        "item-error",
+    ],
+)
+def test_awaitable_attribute_values_complete_like_graphql_core(
+    data: dict[str, object], hook: str | None, probe: Callable[[], dict[str, int]]
+) -> None:
+    """Awaitables at field slots and list items give graphql-core's result, errors and reads."""
+    result, _ = run_async(
+        make_schema(),
+        AWAITABLE_QUERY,
+        lambda log: {"node": copy_awaitables(data)},
+        marked_hook() if hook else None,
+    )
+    assert result.data is not None
+    assert probe()["native_completions"] > 0
+
+
+def copy_awaitables(value: object) -> object:
+    """Copy plain data, rebuilding every ``Later`` so each run owns fresh awaitables.
+
+    Args:
+        value: Dicts, lists, ``Later`` values and scalars.
+
+    Returns:
+        An equal structure whose awaitables have not been awaited.
+    """
+    if isinstance(value, Later):
+        return Later(copy_awaitables(value.value), value.log, value.name)
+    if isinstance(value, dict):
+        return {k: copy_awaitables(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [copy_awaitables(v) for v in value]
+    return value
+
+
+def test_coroutine_values_and_attribute_calls_complete_like_graphql_core() -> None:
+    """Real coroutines as attribute values, and callables returning them, are awaited."""
+
+    async def value(result: Any) -> Any:
+        """Return ``result`` after a loop turn."""
+        await asyncio.sleep(0)
+        return result
+
+    class Source:
+        """An attribute-style source with a coroutine attribute and a coroutine method."""
+
+        def __init__(self) -> None:
+            """Create the coroutine."""
+            self.s = value("attr")
+
+        def i(self, info: GraphQLResolveInfo[Any]) -> Awaitable[int]:
+            """Return a coroutine, as an async method would."""
+            return value(len(info.field_name))
+
+    result, _ = run_async(make_schema(), "{ node { s i } }", lambda log: {"node": Source()})
+    assert result.data == {"node": {"s": "attr", "i": 1}}
+
+
+def async_item_schema(log_name: str = "label") -> GraphQLSchema:
+    """Build the mixed schema with async resolvers on ``label`` and ``nn``.
+
+    Args:
+        log_name: Unused label, kept so callers read clearly.
+
+    Returns:
+        The schema.
+    """
+
+    async def label(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Log, wait a turn, then return the label or raise."""
+        info.context.append(f"label start {info.path.as_list()}")
+        await asyncio.sleep(0)
+        info.context.append(f"label end {info.path.as_list()}")
+        if source.get("fail") == "label":
+            raise ValueError("label failed")
+        return f"L{source['id']}"
+
+    async def nn(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Wait a turn, then return the value or raise."""
+        await asyncio.sleep(0)
+        if source.get("fail") == "nn":
+            raise ValueError("nn failed")
+        return source.get("nn")
+
+    return mixed_schema({"Item.label": label, "Item.nn": nn})
+
+
+@pytest.mark.parametrize("fail", [None, "label", "nn"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "{ item { id label nn kid { n } kids { n } } }",
+        "{ items { id label nn other } }",
+        "{ strict { id label nn } }",
+        "{ item { label id nn other } strict { nn } }",
+    ],
+)
+def test_async_custom_resolvers_in_mixed_objects(
+    query: str, fail: str | None, probe: Callable[[], dict[str, int]]
+) -> None:
+    """Async resolvers beside plain fields: nullable and non-null errors propagate as stock."""
+    item = {**ITEM, "fail": fail}
+    result, _ = run_async(
+        async_item_schema(),
+        query,
+        lambda log: {"item": item, "items": [item, item], "strict": item},
+    )
+    assert result.data is not None or result.errors
+    assert probe()["native_completions"] > 0
+
+
+def test_synchronous_error_settles_pending_siblings_in_the_background() -> None:
+    """A sync non-null error after an async field still lets that field's coroutine run."""
+
+    def broken(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Fail synchronously."""
+        raise ValueError("sync")
+
+    async def label(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Log the run, then return a label."""
+        info.context.append("label ran")
+        await asyncio.sleep(0)
+        info.context.append("label done")
+        return "L"
+
+    schema = mixed_schema({"Item.label": label, "Item.nn": broken})
+    result, log = run_async(schema, "{ item { label id nn other } }", lambda lg: {"item": ITEM})
+    assert result.data == {"item": None}
+    assert log == ["label ran", "label done"]
+
+
+def test_synchronous_error_in_a_list_settles_pending_and_remaining_items() -> None:
+    """A failing item settles earlier pending items and the awaitables still ahead of it."""
+    result, log = run_async(
+        make_schema(),
+        "{ nnnodes { nn } }",
+        lambda lg: {
+            "nnnodes": [
+                Later({"nn": "a"}, lg, "first"),
+                {"nn": None},
+                Later({"nn": "c"}, lg, "third"),
+            ]
+        },
+    )
+    assert result.data is None
+    assert sorted(log) == ["awaited first", "awaited third"]
+
+
+def test_nested_pendings_propagate_up_through_objects_and_lists(
+    probe: Callable[[], dict[str, int]],
+) -> None:
+    """An awaitable deep in a native subtree makes every level above it pending."""
+    tree = {
+        "node": {
+            "s": "top",
+            "nodes": [
+                {"s": Later("one"), "node": {"s": Later("deep")}, "nnnodes": []},
+                {"s": "two", "nnnodes": [{"nn": Later("x")}]},
+            ],
+        }
+    }
+    result, _ = run_async(
+        make_schema(),
+        "{ node { s nodes { s node { s } nnnodes { nn } } } }",
+        lambda log: copy_awaitables(tree),
+    )
+    assert result.errors is None
+    assert result.data == {
+        "node": {
+            "s": "top",
+            "nodes": [
+                {"s": "one", "node": {"s": "deep"}, "nnnodes": []},
+                {"s": "two", "node": None, "nnnodes": [{"nn": "x"}]},
+            ],
+        }
+    }
+    assert probe()["native_completions"] > 0
+
+
+def test_non_null_pending_error_nulls_the_nearest_nullable_parent() -> None:
+    """A non-null awaitable field that fails nulls its parent through every pending level."""
+    tree = {
+        "node": {
+            "nodes": [
+                {"nnnodes": [{"nn": Later(ValueError("deep"))}], "s": Later("lost")},
+                {"nnnodes": [{"nn": "ok"}], "s": "kept"},
+            ]
+        }
+    }
+    result, _ = run_async(
+        make_schema(),
+        "{ node { nodes { s nnnodes { nn } } } }",
+        lambda log: copy_awaitables(tree),
+    )
+    assert result.data == {"node": {"nodes": [None, {"s": "kept", "nnnodes": [{"nn": "ok"}]}]}}
+    assert result.errors
+
+
+class Plain:
+    """A plain value with a stable text form."""
+
+    def __str__(self) -> str:
+        """Return a fixed text, so both runs print the same."""
+        return "plain"
+
+
+class Weird:
+    """A value whose ``__getattr__`` answers every name, ``__await__`` included."""
+
+    def __getattr__(self, name: str) -> Any:
+        """Answer any attribute except the private and dunder ones graphql-core never asks."""
+        if name.startswith("__") and name != "__await__":
+            raise AttributeError(name)
+        return None
+
+
+@types.coroutine
+def generator_coroutine() -> Generator[Any, None, str]:
+    """Return a generator-based coroutine (``CO_ITERABLE_COROUTINE``) resolving to a string."""
+    yield from asyncio.sleep(0).__await__()
+    return "legacy"
+
+
+def test_default_awaitable_rule_matches_for_odd_values() -> None:
+    """The native check is graphql-core's: instance ``__await__`` and generator coroutines."""
+    result, _ = run_async(
+        make_schema(),
+        "{ node { s i } nodes { s } }",
+        lambda log: {
+            "node": {"s": generator_coroutine(), "i": Weird()},
+            "nodes": [{"s": Plain()}],
+        },
+    )
+    assert result.errors
+
+
+def test_sync_sentinel_still_never_asks_the_hook(probe: Callable[[], dict[str, int]]) -> None:
+    """execute_sync keeps the zero-cost path: no awaitable check on any value."""
+    result = graphql.execute_sync(
+        make_schema(), parse("{ node { s i nodes { s } } }"), TREE, executor_class=FastExecutor
+    )
+    assert result.errors is None
+    assert probe()["eligible_executors"] == 1
