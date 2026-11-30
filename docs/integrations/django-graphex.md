@@ -7,8 +7,9 @@ models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same ran
 !!! warning "Verdict: no meaningful gain with django-graphex"
     - **As shipped (django-graphex 4.4.0): no gain.** The native path is not reached: 0.995× large, 0.968× small,
       `execute_field` 2002 → 2002. Its resolvers and its `is_awaitable` hook carry no
-      [markers](../usage/markers.md), and the view's default 3 middleware entries disable the native path
-      anyway (`failing conditions: ['no middleware']`, 1143 → 1143 in django-graphex's playground).
+      [markers](../usage/markers.md). Any `DJANGO_GRAPHEX["MIDDLEWARE"]` entry also disables the native path:
+      the playground configures 3 (`failing conditions: ['no middleware']`, 1143 → 1143). django-graphex
+      itself configures none by default.
     - **With the markers of django-graphex PR #271 (not in a release yet) and `middleware=[]`:** about 1.1× large
       (1.11×) and 1.03× small in django-graphex's playground, and 1.67× only on the harness's model schema at its
       largest size (1.040× small). The ORM and the view dominate the request, and `FastExecutor` replaces only
@@ -151,7 +152,7 @@ different version of this package.
 |---------|-------|------------|
 | `ImproperlyConfigured`: `executor_class and execution_context_class must reference the same class` | both arguments given, with different classes (observed) | pass only `executor_class` |
 | HTTP 500 with "Async execution is not supported by this HTTP view" | a resolver or middleware returns an awaitable (observed with an `async def` resolver) | make it synchronous; `FastExecutor` is not the cause |
-| Results are right but nothing is faster | expected with 4.4.0, and with any release while the view's default 3 middleware entries are in place (see above) | wait for a django-graphex release with markers, and pass `middleware=[]` if you can drop its middleware |
+| Results are right but nothing is faster | expected with 4.4.0, and with any release while `DJANGO_GRAPHEX["MIDDLEWARE"]` has entries (see above) | wait for a django-graphex release with markers, and pass `middleware=[]` if you can drop its middleware |
 
 ## Markers (unreleased)
 
@@ -177,8 +178,10 @@ the whole model schema is native, `execute_field` 2002 → 1:
 | Small | 1.321 ms | 1.270 ms | 1.040× |
 | Mixed | 8.449 ms | 5.044 ms | 1.675× |
 
-The gain is small compared with the library's because the ORM and the view dominate: 3.388 ms of an 8.470 ms request is execution (40.0 %). See [Why each case gains, or not](../v0.3/results.md#why-each-case-gains-or-not). django-graphex's own
+The gain is small compared with the library's because the ORM and the view dominate: the native path saves 3.388 ms of an 8.470 ms request (40.0 %). See [Why each case gains, or not](../v0.3/results.md#why-each-case-gains-or-not). django-graphex's own
 playground benchmark (CPython 3.14.0, GC enabled, 11 recorded rounds; django-graphex `e458452`) gives 1.11× on its large
 query with `middleware=[]` (29.543 ms → 26.627 ms; `execute_field` 1143 → 1) and 1.03× on its small one.
-**With django-graphex's default 3 middleware entries there is no native path at all**: middleware disables it
-(`failing conditions: ['no middleware']`), large 1.02× and small 0.99×, `execute_field` 1143 → 1143.
+**With the playground's 3 middleware entries there is no native path at all**: middleware disables it
+(`failing conditions: ['no middleware']`), large 1.02× and small 0.99×, `execute_field` 1143 → 1143. Those
+middleware cost more than the library saves: the plain large arm is 43.750 ms with them and 29.543 ms without
+(about 14.2 ms, 32 %), against 2.916 ms saved by `FastExecutor`.

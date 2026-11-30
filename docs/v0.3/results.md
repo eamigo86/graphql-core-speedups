@@ -5,8 +5,8 @@
     its figures are in [v0.1 results](../v0.1/results.md).
 
 **Every framework was timed with and without `FastExecutor`: large responses gain 8–17× where the native
-path applies, small web queries gain 1.015–1.056×, and Strawberry and django-graphex 4.4.0 gain nothing
-until they mark their resolvers.**
+path applies, small web queries gain 1.015–1.056×, Strawberry and django-graphex 4.4.0 gain nothing as shipped,
+and even with markers django-graphex gains only 1.03–1.67×, because the ORM and the view dominate.**
 
 Speed-up = median without `FastExecutor` / median with it. "Native" is whether the native path ran
 (on large, `execute_field` calls drop from 95,001 to 1 for graphql-core; the exact counts per row are in the recorded files).
@@ -134,8 +134,9 @@ spends some time).
   0.387 ms (11 µs saved, 2.8 %). The playground adds ORM queries, pagination and nested list resolvers; the
   diagnosis reports 9 of 20 selected fields as plain reads; the other 11 are not, and are called from the
   native walk (`execute_field` 1143 → 1).
-  The 3 middleware entries are costly in themselves: the plain large arm is 43.750 ms with them and
-  29.543 ms without (same query, separate runs of the same benchmark, so the cause is an inference).
+  **The 3 middleware entries cost more than the library saves:** the plain large arm is 43.750 ms with them
+  and 29.543 ms without (about 14.2 ms, 32 % of the request), against 2.916 ms saved by `FastExecutor`. Both
+  configurations ran in the same benchmark run, one after the other, not interleaved with each other.
 - **Verdict:** the gain is not significant. Only a synthetic model schema at its largest size reaches 1.67×.
 
 ### FastAPI, Litestar, Django
@@ -144,7 +145,7 @@ spends some time).
   schema: `execute_field` 95,001 → 1 on large. Their routing, request validation, JSON encoding and test
   client run around it and do not change: after the speed-up a large request still takes 13.445 ms (FastAPI
   `def`) to 21.313 ms (Django async view), against 8.693 ms for the bare `execute_sync`.
-- **Small is 1.5–5.3 % of the request:** 14.403–38.447 µs saved on requests of 0.649–1.417 ms. Every small
+- **Small saves 1.5–4.3 % of the request:** 14.403–38.447 µs saved on requests of 0.649–1.417 ms. Every small
   request parses and validates the query, and that time stays.
 - **Async gains less than sync on large:** FastAPI 9.527× against 11.751×, Litestar 10.784× against 14.415×,
   Django 8.331× against 10.281×. The async arm saves more time (for example 159.722 ms against 144.544 ms for
