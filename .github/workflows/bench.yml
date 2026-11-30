@@ -3,10 +3,18 @@
 # GitHub-hosted runners are shared machines, so a single run is noisy: the harness interleaves plain
 # graphql-core and FastExecutor in one process, and results are quoted as ranges over several runs.
 # The reports are uploaded as an artifact; nothing is committed or published from here.
+#
+# Two jobs: `bench` (the core benchmarks) and `frameworks` (bench/frameworks_perf.py for every
+# framework, one after the other on ONE runner, so one run's per-framework table is one machine).
 name: Benchmarks (Linux)
 
 on:
   workflow_dispatch:
+    inputs:
+      graphex_spec:
+        description: Requirement spec for the django-graphex framework run (a PyPI name, a pin, or a VCS url)
+        type: string
+        default: django-graphex
 
 permissions:
   contents: read
@@ -46,5 +54,63 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench-linux-${{ github.run_id }}
+          path: bench-out
+          if-no-files-found: error
+
+  frameworks:
+    name: Frameworks (Linux x86-64)
+    runs-on: ubuntu-latest
+    env:
+      MATURIN_PEP517_ARGS: --no-default-features --features abi3-py312
+      # Passed through the environment, never interpolated into a script.
+      GRAPHEX_SPEC: ${{ inputs.graphex_spec }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      # Build the release wheel once and install that file in every framework environment: the
+      # `--with $PWD --no-cache` recipe of the harness docstring would rebuild the Rust extension
+      # (fat LTO) once per framework. A fresh runner has no stale cache to defeat.
+      - name: Build the wheel
+        run: uv build --wheel --out-dir dist
+      - name: Record the machine
+        run: |
+          mkdir -p bench-out
+          {
+            echo "runner: ${RUNNER_NAME:-unknown} (${RUNNER_OS} ${RUNNER_ARCH})"
+            uname -a
+            lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz' || true
+            uv run --no-project -q --python 3.12 --with dist/*.whl python -c \
+              "import sys, graphql; print(sys.version); print('graphql-core', graphql.__version__)"
+          } | tee bench-out/machine.txt
+      - name: Run every framework
+        run: |
+          run() {
+            local name=$1; shift
+            uv run --no-project -q --python 3.12 --with dist/*.whl "$@" \
+              python -I bench/frameworks_perf.py --only "$name" --out-dir bench-out
+          }
+          failed=()
+          run graphql-core || failed+=(graphql-core)
+          run ariadne --with ariadne || failed+=(ariadne)
+          run strawberry --with strawberry-graphql || failed+=(strawberry)
+          run django-graphex --with "$GRAPHEX_SPEC" || failed+=(django-graphex)
+          run fastapi --with fastapi --with httpx || failed+=(fastapi)
+          run litestar --with litestar --with httpx || failed+=(litestar)
+          run django --with django || failed+=(django)
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::failed: ${failed[*]}"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: bench-linux-frameworks-${{ github.run_id }}
           path: bench-out
           if-no-files-found: error
