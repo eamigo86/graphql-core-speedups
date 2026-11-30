@@ -5,13 +5,13 @@ models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same ran
 `FastExecutor` plugs into its views and returns identical results.
 
 !!! warning "Verdict: a small gain from this library; django-graphex's own scoping gains more"
-    - **As shipped (django-graphex 4.4.0, and current main without PR #273): no gain.** The native path is not reached: 0.995× large, 0.968× small,
+    - **As shipped (django-graphex 4.4.0, without PR #273): no gain.** The native path is not reached: 0.995× large, 0.968× small,
       `execute_field` 2002 → 2002. Its resolvers and its `is_awaitable` hook carry no
       [markers](../usage/markers.md). Any `DJANGO_GRAPHEX["MIDDLEWARE"]` entry also disables the native path:
       the playground configures 3 (`failing conditions: ['no middleware']`, 1143 → 1143). django-graphex
       itself configures none by default.
     - **With the middleware scoping of
-      [django-graphex PR #273](https://github.com/eamigo86/django-graphex/pull/273) (open, not in a release
+      [django-graphex PR #273](https://github.com/eamigo86/django-graphex/pull/273) (not in a release
       yet),** the playground's real middleware settings open the native path (`failing conditions: none`).
       Large: 1.103× from `FastExecutor` (31.721 → 28.767 ms) and 1.000× small. **Scoping alone is 1.431× on
       large** (45.391 → 31.721 ms): it is django-graphex's change, every django-graphex user gets it, and no

@@ -130,7 +130,7 @@ spends some time).
   JSON response, which `FastExecutor` does not touch (not profiled separately). Small saves 50.726 µs of
   1.321 ms, 3.8 %. The large response has 2002 `execute_field` calls where the bare library has 95,001, so
   there is far less execution to remove (inference from the counts).
-- **In django-graphex's own playground, as shipped in 4.4.0 and current main without PR #273: no native path.**
+- **In django-graphex's own playground, as shipped in 4.4.0 (without PR #273): no native path.**
   The three middleware entries disable it:
   `failing conditions: ['no middleware']`, `_fast=False`, `execute_field` 1143 → 1143, large 43.750 → 43.091 ms
   (1.02×), small 0.428 → 0.431 ms (0.99×).
@@ -142,7 +142,7 @@ spends some time).
   **The 3 middleware entries cost more than the library saves:** the plain large arm is 43.750 ms with them
   and 29.543 ms without (about 14.2 ms, 32 % of the request), against 2.916 ms saved by `FastExecutor`. Both
   configurations ran in the same benchmark run, one after the other, not interleaved with each other.
-- **With the middleware scoping of django-graphex PR #273 (open, not in a release yet), the playground opens
+- **With the middleware scoping of django-graphex PR #273 (not in a release yet), the playground opens
   the native path with its real middleware settings.** The HTTP view runs each bundled middleware only on
   documents it can act on (introspection for `__schema` and `__type`, authentication for a private field name,
   directives for a registered custom directive), so an anonymous document runs with no middleware.
@@ -160,7 +160,7 @@ spends some time).
       `benchmarks/results/middleware-cost/playground.txt`, commit `196f7d0`). Its `middleware=[]` arms
       (31.873 / 29.270 ms large) are close to the scoped arms, so scoping leaves little middleware cost on
       anonymous documents.
-- **Verdict:** for django-graphex 4.4.0 and current main without PR #273, the library's gain is not
+- **Verdict:** for django-graphex 4.4.0 (without PR #273), the library's gain is not
   significant: only a synthetic model schema at its largest size reaches 1.67×, and the playground gains about
   1.10×. With PR #273 the playground still gains about 1.10× from `FastExecutor` (1.103× large, 1.000×
   small); the bigger gain, 1.431×, comes from django-graphex's scoping.
@@ -293,7 +293,7 @@ git -C /Users/eamigo/Documents/Work/django-graphex worktree remove --force \
   `optimized_is_awaitable`; Strawberry does not, and nothing is promised from its maintainers.
 - **The django-graphex markers are unreleased.** They live in django-graphex PR #271 (branch
   `feat/speedups-markers`, commit `f70e895`), not in 4.4.0.
-- **django-graphex PR #273 is open and unreleased.** Its figures are from one playground on one machine, GC
+- **django-graphex PR #273 is not in a release yet.** Its figures are from one playground on one machine, GC
   enabled, not the harness.
 - **Graphene** is not compatible and was not timed.
 - **The playground ran on `01bd727`,** which has the same library code as `a08549b` plus documentation, with
