@@ -3,7 +3,7 @@
 An optional Rust (PyO3) accelerator for [graphql-core](https://github.com/graphql-python/graphql-core)
 execution. Plug it in with one argument; results are graphql-core's own.
 
-> **Status: v0.1.** Synchronous execution only, pinned to graphql-core **3.3.2**. Measured results:
+> **Status: v0.1.** Synchronous execution only, tested with graphql-core **3.3.1** and **3.3.2**. Measured results:
 > [docs/v0.1/results.md](docs/v0.1/results.md). Design: [RFC 0001](docs/rfc/0001-graphql-core-accelerator.md).
 >
 > Documentation: <https://eamigo86.github.io/graphql-core-speedups/>
@@ -69,8 +69,8 @@ graphql-core's, and no attribute is read twice.
 - **Hypothesis differential test** (`tests/test_differential.py`): this is the main evidence for the
   native path. It draws schemas, data and queries, and requires identical data, errors, key order, and
   logs of attribute reads and resolver calls.
-- **graphql-core 3.3.2's own `tests/execution` suite** runs with `FastExecutor` as the default executor
-  (`sh tests/upstream/run.sh`): 738/738, no differences. Most of those tests use custom resolvers, so they
+- **graphql-core's own `tests/execution` suite** runs with `FastExecutor` as the default executor
+  (`sh tests/upstream/run.sh`) for every tested release: 3.3.2 passes 738/738 and 3.3.1 688/688, no differences. Most of those tests use custom resolvers, so they
   rarely reach the native path: 26 native completions, in 14 of the 738 tests. The suite mainly shows that
   everything else behaves exactly as graphql-core.
 - **Known difference:** exception `__context__` chaining. Native error boundaries are not inside an

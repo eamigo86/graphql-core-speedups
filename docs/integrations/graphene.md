@@ -1,7 +1,7 @@
 # Graphene
 
-**Not compatible.** Graphene 3.4.3 requires graphql-core `<3.3`, and `graphql-core-speedups` pins
-`graphql-core==3.3.2`. Graphene runs on graphql-core 3.2, which has no `Executor` class, so `FastExecutor` has no hook to
+**Not compatible.** Graphene 3.4.3 requires graphql-core `<3.3`, and `graphql-core-speedups` requires
+`graphql-core>=3.3.1,<3.4`. Graphene runs on graphql-core 3.2, which has no `Executor` class, so `FastExecutor` has no hook to
 plug into.
 
 ## What was observed

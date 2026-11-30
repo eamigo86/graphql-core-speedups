@@ -16,7 +16,7 @@ The reference integration: plain graphql-core 3.3.2, run synchronously.
     uv add graphql-core-speedups
     ```
 
-This also installs `graphql-core==3.3.2`. See [Installation](../installation.md).
+This also installs graphql-core (`>=3.3.1,<3.4`) if it is missing. See [Installation](../installation.md).
 
 ## Use
 

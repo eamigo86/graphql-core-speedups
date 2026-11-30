@@ -19,7 +19,11 @@ arguments, and object types no `is_type_of`. See [How it works](how-it-works.md#
 
 ## Compatibility
 
-- Pinned to graphql-core **3.3.2** exactly.
+- Requires graphql-core `>=3.3.1,<3.4`, and is tested with **3.3.1** and **3.3.2**. On any other release
+  `FastExecutor` warns once (`RuntimeWarning`) and behaves exactly like `IncrementalExecutor`. Set
+  `GRAPHQL_CORE_SPEEDUPS_ALLOW_UNTESTED=1` to use the native path anyway, at your own risk.
+- graphql-core 3.3.0 is not supported: its plain executor and built-in scalars differ from 3.3.1 and
+  3.3.2, so `FastExecutor` would not match it.
 - graphene is not supported: it requires graphql-core `<3.3`.
 - A subclass overriding `complete_object_value` or `complete_list_value` keeps the hook and pays for it on
   operations that cannot use the native path.

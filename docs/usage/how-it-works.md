@@ -24,8 +24,9 @@ Everything else runs in graphql-core unchanged. When an operation cannot use the
 executor switches to graphql-core's own object and list completion. That keeps the cost within the 5 % gate:
 0.6–1.5 % slower on introspection across the v0.1 runs.
 
-Without the compiled extension, `FastExecutor` warns once (`RuntimeWarning`) and behaves exactly like
-`IncrementalExecutor`.
+Without the compiled extension, on an untested graphql-core release, or when a graphql-core internal it
+imports has moved, `FastExecutor` warns once (`RuntimeWarning`) and behaves exactly like
+`IncrementalExecutor`. See [Installation](../installation.md).
 
 !!! note "One plan keeps the hook"
     An operation with at least one native plan pays a small hook on every object and list completion. The

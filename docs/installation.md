@@ -12,8 +12,14 @@
     uv add graphql-core-speedups
     ```
 
-The package requires Python 3.12 or newer and depends on the exact release `graphql-core==3.3.2`: the
-accelerator hooks graphql-core internals, so it is pinned, not ranged.
+The package requires Python 3.12 or newer and depends on `graphql-core>=3.3.1,<3.4`. The
+accelerator hooks graphql-core internals, so only the releases tested in CI use the native path: **3.3.1** and
+**3.3.2**. On any other release in the range it warns once (`RuntimeWarning`) and behaves exactly like
+graphql-core's `IncrementalExecutor`.
+
+To use the native path on an untested release anyway, set the environment variable
+`GRAPHQL_CORE_SPEEDUPS_ALLOW_UNTESTED=1` before importing the package. If an internal that the accelerator
+imports has moved, the fallback stays: the variable cannot override a broken import.
 
 ## Wheels
 

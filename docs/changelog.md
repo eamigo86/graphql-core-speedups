@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+
+- graphql-core is now required as `>=3.3.1,<3.4` instead of exactly `3.3.2`. CI tests 3.3.1 and 3.3.2 on
+  every change, and graphql-core `main` every week without blocking.
+- On a graphql-core release outside the tested ones, or when a graphql-core internal has moved,
+  importing the package warns once (`RuntimeWarning`) and `FastExecutor` behaves exactly like
+  `IncrementalExecutor`. Set `GRAPHQL_CORE_SPEEDUPS_ALLOW_UNTESTED=1` to use the native path on an untested
+  release.
+- graphql-core 3.3.0 is not supported: its plain executor and scalars differ from 3.3.1 and 3.3.2.
+
 ## 0.1.0
 
 First release.
