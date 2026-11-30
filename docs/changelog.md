@@ -4,6 +4,10 @@
 
 On the `feat/framework-reach` branch; not tagged, not on PyPI (0.1.0 is the only release). Set in `Cargo.toml`.
 
+- **Fixed: executor classes built per request are no longer kept alive.** The override and fallback
+  caches were module-level dicts keyed by class, so a framework that builds a `FastExecutor` subclass per
+  request (django-graphex with `MAX_QUERY_COST`) grew them by one or two classes per request. They now
+  live on each class and are freed with it. This affected 0.1.0 too.
 - **Mixed objects.** An object is native when at least one selected field is natively readable. Its other
   fields (custom resolver, arguments, abstract type) go to graphql-core's own `execute_field`. Objects whose
   selected fields are all delegated stay in graphql-core. In 0.1.x one non-native field kept the whole object

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import warnings
 from collections.abc import Mapping
 from contextlib import suppress
 from types import GeneratorType, ModuleType
-from typing import Any
+from typing import Any, cast
 
 import graphql
 from graphql import (
@@ -376,8 +377,24 @@ def _document_is_static(operation: Node, fragments: Mapping[str, FragmentDefinit
 
 
 _HOOKS = ("complete_object_value", "complete_list_value")
-_override_cache: dict[type, bool] = {}
-_fallback_cache: dict[type, type | None] = {}
+# Per-class caches live in each class's own ``__dict__`` (not inherited), so they are freed with
+# the class: frameworks may build an executor class per request (django-graphex's cost checker).
+_OVERRIDES_ATTR = "_graphql_speedups_overrides_"
+_FALLBACK_ATTR = "_graphql_speedups_fallback_"
+_MISSING = object()
+
+
+def _cached(cls: type, name: str) -> Any:
+    """Return the value ``cls`` itself caches under ``name``, or ``_MISSING``."""
+    return vars(cls).get(name, _MISSING)
+
+
+def _cache(cls: type, name: str, value: Any) -> Any:
+    """Cache ``value`` on ``cls`` itself, when its metaclass allows it, and return it."""
+    # ponytail: a class whose metaclass refuses attributes is recomputed on every call.
+    with contextlib.suppress(AttributeError, TypeError):
+        type.__setattr__(cls, name, value)
+    return value
 
 
 def _overrides_skipped(cls: type) -> bool:
@@ -391,14 +408,20 @@ def _overrides_skipped(cls: type) -> bool:
         base class behind ``FastExecutor`` overrides one of the two hooks (the native path
         would bypass it).
     """
-    if cls not in _override_cache:
-        _override_cache[cls] = any(
-            getattr(cls, n) is not getattr(IncrementalExecutor, n) for n in _SKIPPED_METHODS
-        ) or any(
-            getattr(super(FastExecutor, cls), n) is not getattr(IncrementalExecutor, n)
-            for n in _HOOKS
+    cached = _cached(cls, _OVERRIDES_ATTR)
+    if cached is not _MISSING:
+        return bool(cached)
+    return bool(
+        _cache(
+            cls,
+            _OVERRIDES_ATTR,
+            any(getattr(cls, n) is not getattr(IncrementalExecutor, n) for n in _SKIPPED_METHODS)
+            or any(
+                getattr(super(FastExecutor, cls), n) is not getattr(IncrementalExecutor, n)
+                for n in _HOOKS
+            ),
         )
-    return _override_cache[cls]
+    )
 
 
 def _fallback_class(cls: type) -> type | None:
@@ -412,21 +435,24 @@ def _fallback_class(cls: type) -> type | None:
         ``FastExecutor``, ``cls`` itself when it is already one, or None when ``cls``
         overrides a hook itself or cannot be subclassed, so it keeps the hook.
     """
-    if cls not in _fallback_cache:
-        if any(getattr(cls, n) is not getattr(FastExecutor, n) for n in _HOOKS):
-            _fallback_cache[cls] = None
-        else:
-            namespace: dict[str, Any] = {n: getattr(super(FastExecutor, cls), n) for n in _HOOKS}
-            namespace["__doc__"] = f"``{cls.__name__}`` completing values without the native hooks."
-            try:
-                # ponytail: the user's __init_subclass__ runs for this derived class too.
-                _fallback_cache[cls] = type(cls)(f"_Fallback{cls.__name__}", (cls,), namespace)
-            except TypeError:
-                _fallback_cache[cls] = None  # for example an __init_subclass__ needing kwargs
-        derived = _fallback_cache[cls]
-        if derived is not None:
-            _fallback_cache[derived] = derived
-    return _fallback_cache[cls]
+    cached = _cached(cls, _FALLBACK_ATTR)
+    if cached is not _MISSING:
+        return cast("type | None", cached)
+    derived: type | None
+    if any(getattr(cls, n) is not getattr(FastExecutor, n) for n in _HOOKS):
+        derived = None
+    else:
+        namespace: dict[str, Any] = {n: getattr(super(FastExecutor, cls), n) for n in _HOOKS}
+        namespace["__doc__"] = f"``{cls.__name__}`` completing values without the native hooks."
+        try:
+            # ponytail: the user's __init_subclass__ runs for this derived class too.
+            derived = type(cls)(f"_Fallback{cls.__name__}", (cls,), namespace)
+        except TypeError:
+            derived = None  # for example an __init_subclass__ needing kwargs
+    if derived is not None:
+        # The derived class is its own fallback; the cycle cls <-> derived is collected with cls.
+        _cache(derived, _FALLBACK_ATTR, derived)
+    return cast("type | None", _cache(cls, _FALLBACK_ATTR, derived))
 
 
 class FastExecutor(IncrementalExecutor):
@@ -777,4 +803,5 @@ class _FallbackExecutor(FastExecutor):
     complete_list_value = _complete_list_value
 
 
-_fallback_cache[FastExecutor] = _fallback_cache[_FallbackExecutor] = _FallbackExecutor
+_cache(FastExecutor, _FALLBACK_ATTR, _FallbackExecutor)
+_cache(_FallbackExecutor, _FALLBACK_ATTR, _FallbackExecutor)
