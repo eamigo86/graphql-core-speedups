@@ -1,5 +1,9 @@
 """Compare the baseline and fast JUnit runs and write ``docs/v0.1/upstream/summary.txt``.
 
+The checkout and the summary path come from ``UPSTREAM_CHECKOUT`` and ``UPSTREAM_SUMMARY``
+(set by ``run.sh``); the defaults are the checkout of the installed release and the summary
+file above.
+
 Exits with status 1 when the fast run has a failure or an error, or when any test's outcome
 differs from the baseline, so CI fails on a semantic regression.
 """
@@ -7,6 +11,7 @@ differs from the baseline, so CI fails on a semantic regression.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -16,8 +21,10 @@ from pathlib import Path
 import graphql
 
 UPSTREAM = Path(".upstream")
-CHECKOUT = UPSTREAM / "graphql-core-3.3.2"
-OUT = Path("docs/v0.1/upstream/summary.txt")
+CHECKOUT = Path(
+    os.environ.get("UPSTREAM_CHECKOUT", UPSTREAM / f"graphql-core-{graphql.__version__}")
+)
+OUT = Path(os.environ.get("UPSTREAM_SUMMARY", "docs/v0.1/upstream/summary.txt"))
 MAX_LINES = 15
 
 
