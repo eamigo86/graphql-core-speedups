@@ -577,6 +577,7 @@ def test_leaf_list_alone_does_not_keep_the_hook(monkeypatch: pytest.MonkeyPatch)
     schema = make_schema()
     node = schema.get_type("Node")
     node.fields["s"].resolve = lambda src, info: src["s"]  # type: ignore[union-attr]
+    node.fields["ints"].resolve = lambda src, info: src["ints"]  # type: ignore[union-attr]
     created = capture_executors(monkeypatch)
     run(schema, "{ node { s ints } }", {"node": {"s": "x", "ints": [1, 2]}})
     assert created
@@ -1175,3 +1176,198 @@ def test_mixin_behind_fast_executor_sees_every_object_completion(
     assert calls[0] == 2
     hook = type(created[0]).__dict__["complete_object_value"]
     assert hook is Counting.__dict__["complete_object_value"]
+
+
+MIXED_SDL = """
+interface Animal { name: String }
+type Dog implements Animal { name: String bark: Int }
+type Kid { n: Int }
+type Item {
+  id: Int label: String nn: String! tag(prefix: String): String
+  kid: Kid pet: Animal kids: [Kid!]! other: String
+}
+type Query { item: Item items: [Item] strict: Item! }
+"""
+
+
+def mixed_schema(resolvers: Mapping[str, Callable[..., Any]]) -> GraphQLSchema:
+    """Build the mixed schema with custom resolvers on some fields.
+
+    Args:
+        resolvers: Resolver functions by ``Type.field`` name.
+
+    Returns:
+        The schema.
+    """
+    schema = build_schema(MIXED_SDL)
+    for name, resolver in resolvers.items():
+        type_name, field_name = name.split(".")
+        schema.get_type(type_name).fields[field_name].resolve = resolver  # type: ignore[union-attr]
+    return schema
+
+
+def label_of(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+    """Resolve ``label`` from the ``id`` of its source.
+
+    Args:
+        source: The item.
+        info: The resolve info (unused).
+
+    Returns:
+        A label.
+    """
+    return f"L{source['id']}"
+
+
+ITEM = {"id": 7, "nn": "n", "kid": {"n": 1}, "kids": [{"n": 2}], "other": "o"}
+
+
+def test_mixed_object_delegates_only_the_custom_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plain fields of an object with a custom-resolver field are completed natively."""
+    schema = mixed_schema({"Item.label": label_of})
+    query = "{ item { id label nn kid { n } kids { n } } }"
+    result, executed = run_counting(schema, query, {"item": ITEM}, monkeypatch)
+    assert result.data == {
+        "item": {"id": 7, "label": "L7", "nn": "n", "kid": {"n": 1}, "kids": [{"n": 2}]}
+    }
+    assert executed == 2  # the root field and label; everything else is native
+
+
+def test_mixed_object_keeps_field_order_aliases_and_typename(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Delegated and native fields interleave in the response order graphql-core gives."""
+    schema = mixed_schema({"Item.label": label_of})
+    query = "{ item { b: other label id __typename again: label other } }"
+    result, executed = run_counting(schema, query, {"item": ITEM}, monkeypatch)
+    assert result.data is not None
+    assert list(result.data["item"]) == ["b", "label", "id", "__typename", "again", "other"]
+    assert executed == 3
+
+
+def test_mixed_object_reads_every_attribute_once() -> None:
+    """Native fields and the stock resolver of a delegated field read the source once each."""
+
+    def label(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Read ``id`` through the source, like a user resolver."""
+        return f"L{source.id}"
+
+    schema = mixed_schema({"Item.label": label, "Item.tag": lambda s, i, prefix=None: s.other})
+    query = '{ item { id label nn tag(prefix: "p") other } }'
+    result, log = run_logged(
+        schema, query, lambda lg: Tally(lg, item=Tally(lg, id=1, nn="x", other="o"))
+    )
+    assert result.errors is None
+    assert log == ["item", "id", "id", "nn", "other", "other"]
+
+
+def test_delegated_field_with_arguments_and_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A field with arguments goes through execute_field and gets its coerced arguments."""
+    schema = mixed_schema({"Item.tag": lambda s, i, prefix=None: f"{prefix}-{s['id']}"})
+    query = 'query($p: String) { item { id tag(prefix: $p) fixed: tag(prefix: "f") } }'
+    result, executed = run_counting(
+        schema, query, {"item": ITEM}, monkeypatch, variable_values={"p": "v"}
+    )
+    assert result.data == {"item": {"id": 7, "tag": "v-7", "fixed": "f-7"}}
+    assert executed == 3
+
+
+def test_delegated_abstract_field_completes_below_it_natively(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A field of an interface type is delegated, the runtime object under it is native."""
+    root = {"item": {**ITEM, "pet": {"__typename": "Dog", "name": "rex", "bark": 3}}}
+    schema = mixed_schema({})
+    result, executed = run_counting(
+        schema, "{ item { id pet { name ... on Dog { bark } } } }", root, monkeypatch
+    )
+    assert result.data == {"item": {"id": 7, "pet": {"name": "rex", "bark": 3}}}
+    assert executed == 2  # item and pet
+
+
+@pytest.mark.parametrize(
+    ("resolver", "root"),
+    [
+        (lambda s, i: 1 / 0, {"item": ITEM}),
+        (lambda s, i: None, {"item": ITEM}),
+        (lambda s, i: ValueError("returned"), {"item": ITEM}),
+    ],
+    ids=["raises", "none", "returned-exception"],
+)
+def test_nullable_delegated_error_is_a_null_field(
+    resolver: Callable[..., Any], root: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing custom field is null with an error; its native siblings are intact."""
+    schema = mixed_schema({"Item.label": resolver})
+    result, executed = run_counting(schema, "{ item { id label other } }", root, monkeypatch)
+    assert result.data is not None
+    assert result.data["item"]["id"] == 7
+    assert result.data["item"]["label"] is None
+    assert executed == 2
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["{ item { id nn other } }", "{ items { id nn other } }", "{ strict { id nn other } }"],
+)
+def test_non_null_delegated_error_propagates_like_graphql_core(
+    query: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-null custom field that fails nulls its parent, then the first nullable above."""
+    schema = mixed_schema({"Item.nn": lambda s, i: 1 / 0})
+    root = {"item": ITEM, "items": [ITEM, ITEM], "strict": ITEM}
+    result, _ = run_counting(schema, query, root, monkeypatch)
+    assert result.errors
+
+
+def test_non_null_delegated_error_stops_later_siblings() -> None:
+    """After a propagating error no later field is read or resolved."""
+    seen: list[str] = []
+
+    def boom(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Record the call, then fail."""
+        seen.append("nn")
+        raise ValueError("no")
+
+    def later(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Record the call."""
+        seen.append("label")
+        return "x"
+
+    schema = mixed_schema({"Item.nn": boom, "Item.label": later})
+    result, log = run_logged(
+        schema, "{ item { id nn label other } }", lambda lg: Tally(lg, item=Tally(lg, id=1))
+    )
+    assert result.data == {"item": None}
+    assert seen == ["nn", "nn"]  # once for the plain run, once for the fast run
+    assert log == ["item", "id"]
+
+
+def test_object_without_a_native_field_stays_in_graphql_core(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With only custom-resolver fields, no object is walked natively and every field runs."""
+    schema = mixed_schema({"Item.label": label_of, "Item.tag": lambda s, i, prefix=None: "t"})
+    result, executed = run_counting(
+        schema, '{ item { label tag(prefix: "p") } }', {"item": ITEM}, monkeypatch
+    )
+    assert result.data == {"item": {"label": "L7", "tag": "t"}}
+    assert executed == 3
+
+
+def test_mixed_operation_keeps_the_hook_but_all_custom_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The has-plan walk counts mixed objects, and still swaps all-custom operations."""
+    created = capture_executors(monkeypatch)
+    schema = mixed_schema({"Item.label": label_of})
+    run(schema, "{ item { id label } }", {"item": ITEM})
+    run(schema, "{ item { label } }", {"item": ITEM})
+    assert [has_core_hooks(e) for e in created] == [False, True]
+
+
+def test_mixed_objects_in_lists_and_nested() -> None:
+    """Mixed objects as list items and below other mixed objects match."""
+    schema = mixed_schema({"Item.label": label_of})
+    root = {"items": [ITEM, None, {**ITEM, "id": 8}], "item": ITEM}
+    run(schema, "{ items { id label kid { n } } item { label other kids { n } } }", root)

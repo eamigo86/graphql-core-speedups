@@ -14,7 +14,7 @@ from bench import mixed
 def test_mixed_case_matches_and_its_plain_subtrees_run_natively(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The mixed case is identical to plain, and only fallback objects reach execute_field.
+    """The mixed case is identical to plain, and only its custom-resolver fields reach graphql-core.
 
     Args:
         monkeypatch: The pytest monkeypatch fixture.
@@ -35,6 +35,6 @@ def test_mixed_case_matches_and_its_plain_subtrees_run_natively(
     monkeypatch.setattr(IncrementalExecutor, "execute_field", spy)
     fast = case.execute(FastExecutor)
     assert fast.formatted == plain.formatted
-    # The root field, the 9 fields of each person and the 2 of each pet; address, job,
-    # partner and school are completed natively.
-    assert calls == [1 + n * (9 + 2)]
+    # The root field and the custom ``name`` of each person and each pet; every other field,
+    # address, job, partner and school included, is completed natively.
+    assert calls == [1 + n * 2]

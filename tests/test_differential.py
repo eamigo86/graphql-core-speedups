@@ -1,10 +1,13 @@
 """Differential test: ``FastExecutor`` must give graphql-core's exact result on arbitrary data.
 
-Hypothesis draws the nullability of every schema slot, a plain *description* of the data (about
-80 % valid values, 20 % invalid or edge ones) and a query. ``materialize`` turns the description
-into fresh Python objects for each executor, so generators and call-counting resolvers are never
-shared between the two runs. Every attribute and ``Mapping.get`` read of a described object is
-logged, so the two runs must also read exactly the same things in the same order.
+Hypothesis draws the nullability of every schema slot, which fields have a custom resolver, a
+plain *description* of the data (about 80 % valid values, 20 % invalid or edge ones) and a query.
+``materialize`` turns the description into fresh Python objects for each executor, so generators
+and call-counting resolvers are never shared between the two runs. Every attribute and
+``Mapping.get`` read of a described object and every call of a custom resolver is logged, so the
+two runs must also read and resolve exactly the same things in the same order. A custom resolver
+reads the field like ``default_field_resolver`` and raises when the value is an exception, so
+objects mix native and delegated fields.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from graphql import (
     GraphQLResolveInfo,
     GraphQLSchema,
     build_schema,
+    default_field_resolver,
     execute_sync,
     parse,
 )
@@ -64,6 +68,8 @@ SHAPE: dict[str, list[tuple[str, str]]] = {
 N_FLAGS = sum(2 if ftype.startswith("[") else 1 for fs in SHAPE.values() for _, ftype in fs)
 ALL_NON_NULL = (True,) * N_FLAGS
 PET_TYPES = ("DOG", "CAT", "BIRD")
+
+FIELDS = [(tname, fname) for tname, fs in SHAPE.items() for fname, _ in fs]
 
 ALIASED = (
     "{ people { ...P } me: person { who: name __typename ...P } __typename }"
@@ -119,14 +125,40 @@ def _pet_type(value: Any) -> Any:
     raise ValueError("not a pet type")
 
 
-@lru_cache(maxsize=512)
-def schema_for(sdl: str, custom: bool = False) -> GraphQLSchema:
-    """Build (once per distinct SDL and flavour) the schema.
+_LOG: list[list[str]] = [[]]  # the log of the run in progress, for the custom resolvers
+
+
+def _resolver() -> Any:
+    """Build a custom resolver: read like the default one, log the call, raise exceptions.
+
+    Returns:
+        The resolver function.
+    """
+
+    def resolve(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Read the field, record the call and raise the value if it is an exception."""
+        value = default_field_resolver(source, info)
+        _LOG[0].append("resolve " + ".".join(map(str, info.path.as_list())))
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    return resolve
+
+
+@lru_cache(maxsize=1024)
+def schema_for(
+    sdl: str, custom: bool = False, resolvers: frozenset[tuple[str, str]] = frozenset()
+) -> GraphQLSchema:
+    """Build (once per distinct SDL, flavour and resolver set) the schema.
+
+    A schema must not be mutated once executed: native plans are cached by type identity.
 
     Args:
         sdl: The SDL text.
         custom: Whether ``Slug`` and ``PetType`` get their own ``coerce_output_value``, which
             makes them generic native leaves instead of the built-in fast paths.
+        resolvers: The ``(type, field)`` pairs that get a custom resolver.
 
     Returns:
         The schema.
@@ -135,6 +167,8 @@ def schema_for(sdl: str, custom: bool = False) -> GraphQLSchema:
     if custom:
         schema.type_map["Slug"].coerce_output_value = _slug  # type: ignore[attr-defined]
         schema.type_map["PetType"].coerce_output_value = _pet_type  # type: ignore[attr-defined]
+    for tname, fname in resolvers:
+        schema.type_map[tname].fields[fname].resolve = _resolver()  # type: ignore[attr-defined]
     return schema
 
 
@@ -390,26 +424,80 @@ def _run(
 ) -> tuple[Any, list[str]]:
     """Execute one query on freshly built data; return the formatted result and read log."""
     value, log = materialize(root)
+    _LOG[0] = log
     executor_class = FastExecutor if fast else None
     result = execute_sync(schema, document, value, executor_class=executor_class)
     return result.formatted, log
 
 
-@example(flags=ALL_NON_NULL, doc_index=0, root=_valid_root(), custom=False, propagate=True)
-@example(flags=ALL_NON_NULL, doc_index=1, root=_valid_root(), custom=True, propagate=False)
-@example(flags=ALL_NON_NULL, doc_index=2, root=_valid_root(), custom=False, propagate=False)
+# Most examples keep the plain schema; the rest give a few fields a custom resolver.
+RESOLVERS: st.SearchStrategy[frozenset[tuple[str, str]]] = st.one_of(
+    st.just(frozenset()),
+    st.frozensets(st.sampled_from(FIELDS), min_size=1, max_size=5),
+    st.frozensets(st.sampled_from(FIELDS), min_size=1, max_size=5),
+)
+PLAIN: frozenset[tuple[str, str]] = frozenset()
+MIXED: frozenset[tuple[str, str]] = frozenset({("Person", "name"), ("Pet", "type"), ("Job", "id")})
+
+
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=0,
+    root=_valid_root(),
+    custom=False,
+    propagate=True,
+    resolvers=PLAIN,
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=1,
+    root=_valid_root(),
+    custom=True,
+    propagate=False,
+    resolvers=PLAIN,
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=2,
+    root=_valid_root(),
+    custom=False,
+    propagate=False,
+    resolvers=PLAIN,
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=0,
+    root=_valid_root(),
+    custom=False,
+    propagate=True,
+    resolvers=MIXED,
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=2,
+    root=_valid_root(),
+    custom=True,
+    propagate=False,
+    resolvers=MIXED,
+)
 @given(
     flags=st.tuples(*[st.booleans()] * N_FLAGS),
     doc_index=st.integers(0, len(DOCS) - 1),
     root=ROOTS,
     custom=st.booleans(),
     propagate=st.booleans(),
+    resolvers=RESOLVERS,
 )
 def test_fast_matches_plain(
-    flags: tuple[bool, ...], doc_index: int, root: Desc, custom: bool, propagate: bool
+    flags: tuple[bool, ...],
+    doc_index: int,
+    root: Desc,
+    custom: bool,
+    propagate: bool,
+    resolvers: frozenset[tuple[str, str]],
 ) -> None:
     """The formatted result, its key order and the read and resolver-call log are identical."""
-    schema = schema_for(sdl_for(flags, custom), custom)
+    schema = schema_for(sdl_for(flags, custom), custom, resolvers)
     document = (DOCS if propagate else DOCS_NO_PROPAGATION)[doc_index]
     plain, plain_log = _run(schema, document, root, fast=False)
     before = native_probe.snapshot()
@@ -418,6 +506,8 @@ def test_fast_matches_plain(
     done = after["native_completions"] - before["native_completions"]
     aborted = after["aborts"] - before["aborts"]
     event("fallback-only" if not done else "native-partial" if aborted else "native-complete")
+    if done and resolvers:
+        event("native-with-custom-resolvers")
     if native_probe.snapshot()["raises"] - before["raises"]:
         event("native-error-propagated")
     if done and "errors" in fast:

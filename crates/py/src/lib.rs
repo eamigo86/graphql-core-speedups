@@ -14,7 +14,9 @@ use crate::walk::Walk;
 /// `complete` walks a resolved value the way graphql-core's `complete_value` would. The hot
 /// path stays native; every cold path (errors, nulls in non-null slots, non-list iterables,
 /// scalars off their fast path) is handed to the executor's own graphql-core methods with the
-/// value already read, so results, errors, paths and null propagation are graphql-core's.
+/// value already read, so results, errors, paths and null propagation are graphql-core's. A
+/// field of an object that graphql-core must resolve itself (custom resolver, arguments, a type
+/// with no native completion) is run by `executor.execute_field`, in field order.
 #[pyclass(frozen, module = "graphql_core_speedups._native")]
 pub struct Plan {
     root: Node,

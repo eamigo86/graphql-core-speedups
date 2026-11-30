@@ -39,6 +39,8 @@ pub(crate) struct Walk<'a, 'py> {
     mapping_cache: Option<(Py<PyType>, bool)>,
     /// The executor's bound `complete_leaf_value`, fetched on first use.
     leaf_fn: Option<Obj<'py>>,
+    /// The executor's bound `execute_field`, fetched on first use.
+    execute_field_fn: Option<Obj<'py>>,
 }
 
 impl<'a, 'py> Walk<'a, 'py> {
@@ -63,6 +65,7 @@ impl<'a, 'py> Walk<'a, 'py> {
             infos: Vec::new(),
             mapping_cache: None,
             leaf_fn: None,
+            execute_field_fn: None,
         }
     }
 
@@ -111,7 +114,7 @@ impl<'a, 'py> Walk<'a, 'py> {
                 }
                 self.complete_leaf(named.bind(py), value)
             }
-            Kind::Const(_) => unreachable!("handled above"),
+            Kind::Const(_) | Kind::Delegate => unreachable!("handled by `object`"),
         }
     }
 
@@ -190,17 +193,42 @@ impl<'a, 'py> Walk<'a, 'py> {
             }
             let depth = self.segs.len();
             self.segs.push(Seg::Field(field));
-            let done = match self.field(field, source, as_dict, &is_map) {
-                Ok(done) => done,
-                Err(err) => {
-                    self.unwind(depth + 1);
-                    self.boundary(&field.node, err)?
+            let done = if matches!(field.node.kind, Kind::Delegate) {
+                // `execute_field` handles its own errors; what it raises is already located
+                // and goes to the parent untouched, as in `execute_fields`.
+                let done = self.execute_field(field, source);
+                self.unwind(depth);
+                done?
+            } else {
+                match self.field(field, source, as_dict, &is_map) {
+                    Ok(done) => done,
+                    Err(err) => {
+                        self.unwind(depth + 1);
+                        self.boundary(&field.node, err)?
+                    }
                 }
             };
             self.unwind(depth);
             out.set_item(field.key.bind(py), done)?;
         }
         Ok(out.into_any())
+    }
+
+    /// Resolve and complete a field with graphql-core's own `executor.execute_field`, called as
+    /// `execute_fields` calls it. The field's segment is already pushed.
+    fn execute_field(&mut self, field: &'a Field, source: &Obj<'py>) -> PyResult<Obj<'py>> {
+        let py = self.py;
+        let path = self.path_of(self.segs.len())?;
+        if self.execute_field_fn.is_none() {
+            self.execute_field_fn = Some(self.executor.getattr("execute_field")?);
+        }
+        self.execute_field_fn.as_ref().expect("set above").call1((
+            field.parent_type.bind(py),
+            source,
+            field.fdl.bind(py),
+            path,
+            py.None(),
+        ))
     }
 
     /// Read a field the way `default_field_resolver` does, then complete it: the body of the

@@ -86,6 +86,8 @@ else:
 _complete_object_value = IncrementalExecutor.complete_object_value
 _complete_list_value = IncrementalExecutor.complete_list_value
 
+_DELEGATE = ("delegate",)
+
 ABORT = object()
 """Returned by ``Plan.complete`` for a root list that is not an exact list or tuple."""
 
@@ -235,7 +237,9 @@ class FastExecutor(IncrementalExecutor):
     The native walk completes the hot path itself and calls graphql-core's own methods, with
     the value already read, for every cold path (errors, nulls in non-null slots, other
     iterables, scalars off their fast path), so results, errors, paths and null propagation
-    are those of the stock executor and nothing is read twice.
+    are those of the stock executor and nothing is read twice. An object may mix native and
+    graphql-core fields: the walk reads the plain fields itself and hands each field with a
+    custom resolver, arguments or a type it cannot complete to ``execute_field``.
 
     The native path hooks ``complete_object_value`` and ``complete_list_value``. An executor
     that cannot use it (async, middleware, custom field resolver, abort signal, non-static
@@ -490,7 +494,14 @@ class FastExecutor(IncrementalExecutor):
         type_: GraphQLOutputType,
         fdl: FieldDetailsList,
     ) -> tuple[Any, ...] | None:
-        """Describe an object selection, or None if any field needs graphql-core.
+        """Describe an object selection, or None if graphql-core should complete it all.
+
+        A field graphql-core must resolve itself (custom resolver, arguments, a type with no
+        native completion such as an interface or an ``is_type_of`` object) becomes a
+        ``("delegate",)`` node: the walk hands it to ``execute_field``. The object is native
+        when at least one field is natively readable, or when no field needs delegating.
+        Defer usages and fragment variables exclude the whole object: ``execute_field`` would
+        run without the delivery context graphql-core passes for them.
 
         Each field is ``(response key, name, node, field definition, parent type, fdl, nodes)``.
         """
@@ -500,8 +511,9 @@ class FastExecutor(IncrementalExecutor):
         if new_defer_usages or forbidden:
             return None
         fields: list[tuple[Any, ...]] = []
+        native = delegated = 0
         for response_name, group in grouped.items():
-            if any(d.defer_usage or d.fragment_variable_values or d.node.arguments for d in group):
+            if any(d.defer_usage or d.fragment_variable_values for d in group):
                 return None
             name = group[0].node.name.value
             nodes = tuple(d.node for d in group)
@@ -509,16 +521,26 @@ class FastExecutor(IncrementalExecutor):
                 const = ("const", object_type.name)
                 fields.append((response_name, name, const, None, object_type, group, nodes))
                 continue
-            field_def = None if name.startswith("__") else self.schema.get_field(object_type, name)
+            field_def = self.schema.get_field(object_type, name)
+            if field_def is None:
+                return None
+            sub = None
             # An explicit default_field_resolver (django-graphex compiles plain fields that
             # way) is what graphql-core runs for resolve=None too, so both are native.
-            resolve = field_def.resolve if field_def is not None else None
-            if field_def is None or resolve not in (None, default_field_resolver) or field_def.args:
-                return None
-            sub = self._spec(field_def.type, group)
+            if (
+                field_def.resolve in (None, default_field_resolver)
+                and not field_def.args
+                and not any(d.node.arguments for d in group)
+            ):
+                sub = self._spec(field_def.type, group)
             if sub is None:
-                return None
+                sub = _DELEGATE
+                delegated += 1
+            else:
+                native += 1
             fields.append((response_name, name, sub, field_def, object_type, group, nodes))
+        if delegated and not native:
+            return None  # nothing to read natively: graphql-core completes it with no walk
         return ("object", nullable, type_, tuple(fields))
 
 

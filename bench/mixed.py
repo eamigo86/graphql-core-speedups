@@ -1,9 +1,9 @@
 """Mixed case: the large response, with custom resolvers on ``Person.name`` and ``Pet.name``.
 
-Every ``Person`` and every ``Pet`` object is completed by graphql-core, because one of its
-fields has a custom resolver. The ``address``, ``job``, ``partner`` and ``school`` objects
-under each person keep graphql-core's default resolver, so FastExecutor completes them
-natively: 4 native subtrees per person, entered from graphql-core 20,000 times per execution.
+Every ``Person`` and every ``Pet`` is a mixed object: FastExecutor reads its plain fields
+natively and hands only ``name`` to graphql-core's ``execute_field`` (before 0.2.0 the whole
+object was completed by graphql-core). The ``address``, ``job``, ``partner`` and ``school``
+objects under each person are fully native.
 """
 
 from __future__ import annotations

@@ -34,9 +34,12 @@ pub(crate) enum Kind {
     Leaf { named: Py<PyAny>, fast: Fast },
     /// A constant string such as `__typename`.
     Const(Py<PyString>),
+    /// A field graphql-core resolves itself, through `executor.execute_field`.
+    Delegate,
 }
 
-/// One node of a plan: its nullability, GraphQL type at that level and kind.
+/// One node of a plan: its nullability, GraphQL type at that level and kind (`None` and
+/// nullable for a constant or a delegated field).
 pub(crate) struct Node {
     pub(crate) nullable: bool,
     /// The GraphQL type of this slot, `NonNull` wrapper included (`None` for a constant).
@@ -92,13 +95,20 @@ impl Field {
 
 impl Node {
     /// Parse a spec tuple: `("list", nullable, type, inner)`, `("object", nullable, type, fields)`,
-    /// `("leaf", nullable, type, named, fast)` or `("const", name)`; `fast` is a built-in kind
-    /// name, an enum lookup dict or `None`.
+    /// `("leaf", nullable, type, named, fast)`, `("const", name)` or `("delegate",)`; `fast` is a
+    /// built-in kind name, an enum lookup dict or `None`.
     pub(crate) fn parse(spec: &Bound<'_, PyAny>) -> PyResult<Node> {
         let py = spec.py();
         let t = spec.cast::<PyTuple>()?;
         let tag = t.get_item(0)?;
         let tag = tag.cast::<PyString>()?.to_str()?.to_owned();
+        if tag == "delegate" {
+            return Ok(Node {
+                nullable: true,
+                gql_type: py.None(),
+                kind: Kind::Delegate,
+            });
+        }
         if tag == "const" {
             return Ok(Node {
                 nullable: false,
