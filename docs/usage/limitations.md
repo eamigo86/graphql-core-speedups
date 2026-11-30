@@ -20,7 +20,7 @@
 - **Fields with arguments on the default resolver.** They are delegated.
 - **JSON-bytes output and an introspection fast path.** Both are planned for a later release.
 - **Platform matrix.** All numbers come from one machine. Linux x86-64 and CPython 3.13/3.14 have not been
-  measured. CI tests on 3.12 and 3.14, but it does not benchmark.
+  measured. CI tests on 3.10, 3.11, 3.12 and 3.14, but it does not benchmark.
 
 ## Conditions for the native path
 
