@@ -79,3 +79,19 @@ jobs:
           python-version: "3.12"
       - run: uv sync
       - run: sh tests/upstream/run.sh
+
+  docs:
+    name: Build the documentation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      # Documentation only: skip building the Rust extension.
+      - run: uv sync --frozen --only-group docs
+      - name: Set the docs copyright year to the build year
+        run: sed -i -E "s/(Copyright &copy; )[0-9]{4}/\1$(date -u +%Y)/" zensical.yml
+      - run: uv run --no-sync zensical build --clean --strict -f zensical.yml
