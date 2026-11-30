@@ -67,9 +67,20 @@ pub(crate) enum Args {
     None,
     /// Coerced by graphql-core's `get_argument_values` on every call.
     Coerce,
-    /// Coerced on the first call and reused: the arguments cannot change between calls. The
-    /// list is the cell that holds the dict once it exists.
-    Cached(Py<PyList>),
+    /// Coerced on the first call and reused while the field's arguments are the ones the plan was
+    /// built from.
+    Cached(Cached),
+}
+
+/// The cached arguments of a called resolver and the snapshot that says they are still valid.
+pub(crate) struct Cached {
+    /// The cell that holds the coerced dict once it exists.
+    pub(crate) cell: Py<PyList>,
+    /// `field_def.args` as it was when the plan was built.
+    pub(crate) args: Py<PyAny>,
+    /// Each argument of `args` with its `default_value` and `default`, as they were when the plan
+    /// was built.
+    pub(crate) guards: Vec<(Py<PyAny>, Py<PyAny>, Py<PyAny>)>,
 }
 
 /// One node of a plan: its nullability, GraphQL type at that level and kind (`None` and
@@ -100,6 +111,9 @@ pub(crate) struct Field {
     pub(crate) nodes: Py<PyTuple>,
     /// How the value is read from the source.
     pub(crate) read: Read,
+    /// For a called resolver, its index among the plan's called fields (see
+    /// `Node::number_calls`); 0 and unused for any other read.
+    pub(crate) slot: usize,
 }
 
 fn bad(what: &str) -> PyErr {
@@ -115,7 +129,9 @@ impl Field {
     /// Parse `(key, name, node, field_def, parent_type, fdl, nodes, read)`, where `read` is
     /// `None`, `(mode, attribute name)` with a mode of `"dict_or_getattr_none"` or
     /// `"getattr_strict"`, or `("call", resolver, args)` with `args` being `None` (no
-    /// arguments), `True` (coerce on every call) or a list (the cell of the cached arguments).
+    /// arguments), `True` (coerce on every call) or `(cell, field args, argument objects,
+    /// `default_value`s, `default`s)`: the cell of the cached arguments and the snapshot that
+    /// guards it.
     fn parse(spec: &Bound<'_, PyAny>) -> PyResult<Field> {
         let f = spec.cast::<PyTuple>()?;
         let parent_type = f.get_item(4)?;
@@ -133,8 +149,21 @@ impl Field {
                         resolver: read.get_item(1)?.unbind(),
                         args: if args.is_none() {
                             Args::None
-                        } else if let Ok(cell) = args.cast::<PyList>() {
-                            Args::Cached(cell.clone().unbind())
+                        } else if let Ok(snapshot) = args.cast::<PyTuple>() {
+                            let objects = snapshot.get_item(2)?.cast_into::<PyTuple>()?;
+                            let values = snapshot.get_item(3)?.cast_into::<PyTuple>()?;
+                            let defaults = snapshot.get_item(4)?.cast_into::<PyTuple>()?;
+                            Args::Cached(Cached {
+                                cell: snapshot.get_item(0)?.cast_into::<PyList>()?.unbind(),
+                                args: snapshot.get_item(1)?.unbind(),
+                                guards: objects
+                                    .iter()
+                                    .zip(values.iter().zip(defaults.iter()))
+                                    .map(|(arg, (value, default))| {
+                                        (arg.unbind(), value.unbind(), default.unbind())
+                                    })
+                                    .collect(),
+                            })
                         } else {
                             Args::Coerce
                         },
@@ -153,11 +182,36 @@ impl Field {
             fdl: f.get_item(5)?.unbind(),
             nodes: f.get_item(6)?.cast_into::<PyTuple>()?.unbind(),
             read,
+            slot: 0,
         })
     }
 }
 
 impl Node {
+    /// Give every called resolver below this node an index among the plan's called fields.
+    ///
+    /// Returns how many there are, so that a walk can keep one flag per called field.
+    pub(crate) fn number_calls(&mut self) -> usize {
+        fn go(node: &mut Node, next: &mut usize) {
+            match &mut node.kind {
+                Kind::List(inner) => go(inner, next),
+                Kind::Object(object) => {
+                    for field in &mut object.fields {
+                        if matches!(field.read, Read::Call { .. }) {
+                            field.slot = *next;
+                            *next += 1;
+                        }
+                        go(&mut field.node, next);
+                    }
+                }
+                Kind::Leaf { .. } | Kind::Const(_) | Kind::Delegate => {}
+            }
+        }
+        let mut next = 0;
+        go(self, &mut next);
+        next
+    }
+
     /// Parse a spec tuple: `("list", nullable, type, inner)`,
     /// `("object", nullable, type, fields, object_type, is_type_of)`,
     /// `("leaf", nullable, type, named, fast)`, `("const", name)` or `("delegate",)`; `fast` is a

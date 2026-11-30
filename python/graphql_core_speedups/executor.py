@@ -976,11 +976,16 @@ class FastExecutor(IncrementalExecutor):
         A field with a custom resolver (or arguments) is called by the walk as
         ``resolver(source, info, **args)`` when its return type completes natively: its read is
         ``("call", resolver, args)`` with ``args`` None (no arguments), True (coerced on every
-        call) or a list (the cell of arguments that cannot change, see ``_args_are_static``). A
-        field whose type has no native completion (an interface or a union) becomes a
-        ``("delegate",)`` node: the walk hands it to
+        call) or ``(cell, field_def.args, argument objects, their default values, their
+        defaults)``: the cell of the arguments that cannot change (see ``_args_are_static``) and
+        the snapshot the walk checks them against. A field whose type has no native completion
+        (an interface or a union) becomes a ``("delegate",)`` node: the walk hands it to
         ``execute_field``, and so does every field of an executor class with
-        ``_native_resolvers`` False. A resolver marked
+        ``_native_resolvers`` False. The walk also hands a called field to ``execute_field``
+        when it no longer is what the plan was built from, which it checks once per field and
+        ``Plan.complete`` call: ``field_def.resolve`` must be the snapshot, and so must
+        ``field_def.args``, its argument objects and their ``default_value`` and ``default``
+        when the arguments are cached; ``execute_field`` reads all of them live. A resolver marked
         ``__graphql_speedups__ = ("attr", name, mode)`` (see ``_read_marker``) is read natively
         and never called. The object type's ``is_type_of`` is snapshotted here, like ``resolve``:
         it is called at the top of the object's walk, and replacing it on a schema that already
@@ -1031,10 +1036,20 @@ class FastExecutor(IncrementalExecutor):
                 # keep going through execute_field.
                 sub = self._spec(field_def.type, group)
                 if sub is not None:
-                    args: list[Any] | bool | None = None
+                    args: tuple[Any, ...] | bool | None = None
                     if has_args:
-                        # A list is the cell of the cached dict.
-                        args = [] if _args_are_static(field_def, group[0].node) else True
+                        if _args_are_static(field_def, group[0].node):
+                            # The cell of the cached dict, and what it is valid for.
+                            live = tuple(field_def.args.values())
+                            args = (
+                                [],
+                                field_def.args,
+                                live,
+                                tuple(a.default_value for a in live),
+                                tuple(a.default for a in live),
+                            )
+                        else:
+                            args = True
                     read = ("call", field_def.resolve, args)
             if sub is None:
                 sub = _DELEGATE

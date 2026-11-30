@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple, PyType};
 
 use crate::Plan;
-use crate::spec::{Args, Fast, Field, Kind, Leaf, Node, Object, Read};
+use crate::spec::{Args, Cached, Fast, Field, Kind, Leaf, Node, Object, Read};
 
 type Obj<'py> = Bound<'py, PyAny>;
 
@@ -111,6 +111,10 @@ pub(crate) struct Walk<'a, 'py> {
     segs: Vec<Seg<'a>>,
     /// `ResolveInfo` built so far for the `Field` segments, by stack index.
     infos: Vec<(usize, Obj<'py>)>,
+    /// Per called field (by `Field::slot`): 0 not checked yet, 1 current, 2 stale. See `stale`.
+    freshness: Vec<u8>,
+    /// How many called fields the plan has.
+    calls: usize,
     /// One-entry cache of the last `isinstance(source, Mapping)` answer, by exact type.
     mapping_cache: Option<(Py<PyType>, bool)>,
     /// The executor's bound `complete_leaf_value`, fetched on first use.
@@ -142,6 +146,8 @@ impl<'a, 'py> Walk<'a, 'py> {
             translate,
             segs: Vec::new(),
             infos: Vec::new(),
+            freshness: Vec::new(),
+            calls: plan.calls,
             mapping_cache: None,
             leaf_fn: None,
             execute_field_fn: None,
@@ -488,7 +494,10 @@ impl<'a, 'py> Walk<'a, 'py> {
                 out.set_item(field.key.bind(py), s.bind(py))?;
                 continue;
             }
-            let delegated = matches!(field.node.kind, Kind::Delegate);
+            // A called resolver is only called while the field still is what the plan was built
+            // from; otherwise (or when that cannot be told) graphql-core resolves it.
+            let delegated = matches!(field.node.kind, Kind::Delegate)
+                || (matches!(field.read, Read::Call { .. }) && self.is_stale(field));
             let depth = self.segs.len();
             self.segs.push(Seg::Field(field));
             let done = if delegated {
@@ -536,6 +545,69 @@ impl<'a, 'py> Walk<'a, 'py> {
             }
         }
         self.finish(out.into_any(), slots)
+    }
+
+    /// `stale`, answered once per called field and walk: a walk is one `Plan.complete` call, the
+    /// completion of one root field with everything below it.
+    fn is_stale(&mut self, field: &Field) -> bool {
+        if self.freshness.is_empty() {
+            self.freshness = vec![0; self.calls];
+        }
+        match self.freshness[field.slot] {
+            1 => false,
+            2 => true,
+            _ => {
+                // Anything that cannot be told counts as stale: graphql-core then decides.
+                let stale = self.stale(field).unwrap_or(true);
+                self.freshness[field.slot] = if stale { 2 } else { 1 };
+                stale
+            }
+        }
+    }
+
+    /// Tell whether a called resolver's field no longer is what the plan was built from.
+    ///
+    /// `execute_field` reads `field_def.resolve` and `field_def.args` on every call, so the plan
+    /// may not outlive a change to them: the resolver must still be the very object the plan
+    /// calls and, when the arguments were cached, `field_def.args` must be the same map holding
+    /// the same argument objects with the same `default_value` and `default` objects. Fields read natively
+    /// without a call are never checked: a schema must not be mutated once executed.
+    fn stale(&self, field: &Field) -> PyResult<bool> {
+        let Read::Call { resolver, args } = &field.read else {
+            return Ok(false);
+        };
+        let py = self.py;
+        let field_def = field.field_def.bind(py);
+        if !field_def
+            .getattr(intern!(py, "resolve"))?
+            .is(resolver.bind(py))
+        {
+            return Ok(true);
+        }
+        let Args::Cached(cached) = args else {
+            return Ok(false);
+        };
+        let live = field_def.getattr(intern!(py, "args"))?;
+        if !live.is(cached.args.bind(py)) {
+            return Ok(true);
+        }
+        let Ok(live) = live.cast::<PyDict>() else {
+            return Ok(true);
+        };
+        if live.len() != cached.guards.len() {
+            return Ok(true);
+        }
+        for ((_, arg), (snapshot, value, default)) in live.iter().zip(&cached.guards) {
+            if !arg.is(snapshot.bind(py))
+                || !arg
+                    .getattr(intern!(py, "default_value"))?
+                    .is(value.bind(py))
+                || !arg.getattr(intern!(py, "default"))?.is(default.bind(py))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Resolve and complete a field with graphql-core's own `executor.execute_field`, called as
@@ -602,7 +674,7 @@ impl<'a, 'py> Walk<'a, 'py> {
                         let coerced = self.coerce_args(field)?;
                         resolver.call((source, info), Some(&coerced))?
                     }
-                    Args::Cached(cell) => {
+                    Args::Cached(Cached { cell, .. }) => {
                         let cell = cell.bind(py);
                         let coerced = match cell.get_item(0) {
                             Ok(cached) => cached.cast_into::<PyDict>()?,

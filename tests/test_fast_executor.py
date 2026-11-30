@@ -13,6 +13,7 @@ from decimal import Decimal
 from enum import Enum
 from functools import partial
 from typing import Any, TypeGuard
+from unittest import mock
 
 import graphql
 import graphql_core_speedups.executor as executor_module
@@ -3514,3 +3515,79 @@ def test_directives_and_fragment_variables_are_never_native(
         document = parse(query, experimental_fragment_arguments=True)
         run(schema, document, ROOT_ITEMS)
     assert probe()["native_completions"] == 0
+
+
+def tag_field(schema: GraphQLSchema) -> graphql.GraphQLField:
+    """Return the ``Item.tag`` field definition of a resolver schema.
+
+    Args:
+        schema: The schema.
+
+    Returns:
+        The field definition.
+    """
+    item = schema.get_type("Item")
+    assert isinstance(item, graphql.GraphQLObjectType)
+    field: graphql.GraphQLField = item.fields["tag"]
+    return field
+
+
+def test_a_resolver_swapped_after_the_first_execution_is_called() -> None:
+    """Call-mode fields read ``field.resolve`` live, as 0.2.0's execute_field did."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "first"})
+    document = parse("{ items { tag } }")
+    assert run(schema, document, ROOT_ITEMS).data == {
+        "items": [{"tag": "first"}, None, {"tag": "first"}]
+    }
+    tag_field(schema).resolve = lambda s, i, **a: "second"
+    assert run(schema, document, ROOT_ITEMS).data == {
+        "items": [{"tag": "second"}, None, {"tag": "second"}]
+    }
+    with mock.patch.object(tag_field(schema), "resolve", lambda s, i, **a: "patched"):
+        assert run(schema, document, ROOT_ITEMS).data == {
+            "items": [{"tag": "patched"}, None, {"tag": "patched"}]
+        }
+    assert run(schema, document, ROOT_ITEMS).data == {
+        "items": [{"tag": "second"}, None, {"tag": "second"}]
+    }
+
+
+def test_resolve_set_to_none_after_the_first_execution_reads_the_attribute() -> None:
+    """A field whose resolver is removed falls back to the default resolver on the next run."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "custom"})
+    document = parse("{ items { tag } }")
+    run(schema, document, ROOT_ITEMS)
+    tag_field(schema).resolve = None
+    assert run(schema, document, ROOT_ITEMS).data == {"items": [{"tag": "t"}, None, {"tag": "u"}]}
+
+
+def test_argument_defaults_changed_after_the_first_execution_are_seen() -> None:
+    """Cached static arguments are re-coerced when a default or the argument map changes."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: a["prefix"]})
+    field = tag_field(schema)
+    field.args = {"prefix": graphql.GraphQLArgument(graphql.GraphQLString, default_value="legacy")}
+    document = parse("{ items { tag } }")
+
+    def tags() -> Any:
+        """Run both executors and return the ``tag`` of the first item."""
+        return run(schema, document, ROOT_ITEMS).data["items"][0]["tag"]  # type: ignore[index]
+
+    assert tags() == "legacy"
+    field.args["prefix"].default_value = "changed"
+    assert tags() == "changed"
+    field.args["prefix"].default = graphql.GraphQLDefaultInput("external")
+    assert tags() == "external"
+    field.args = {
+        "prefix": graphql.GraphQLArgument(graphql.GraphQLString, default_value="replaced")
+    }
+    assert tags() == "replaced"
+    field.args["extra"] = graphql.GraphQLArgument(graphql.GraphQLInt)
+    assert tags() == "replaced"
+
+
+def test_unchanged_call_mode_fields_stay_native(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live checks do not send an unchanged field to execute_field."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: a["prefix"]})
+    query = '{ items { tag(prefix: "p") tag2: tag } }'
+    _, executed = run_counting(schema, query, ROOT_ITEMS, monkeypatch)
+    assert executed == 1

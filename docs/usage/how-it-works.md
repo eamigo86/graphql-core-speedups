@@ -39,7 +39,9 @@ does it:
    errors are graphql-core's. When no argument is a variable and every declared argument is a specified
    scalar, the coerced dict is built once per field node and reused; lists, input objects, enums and custom
    scalars are coerced on every call;
-3. the resolver is called as `resolver(source, info, **args)`;
+3. the resolver is called as `resolver(source, info, **args)`, after checking, once per root field's completion,
+   that `field.resolve` still is the resolver the plan was built with and that cached arguments still match
+   `field.args`; otherwise the field goes to `execute_field`, which reads both live (see [Limitations](limitations.md#mutating-a-schema-after-it-has-been-executed));
 4. the result is completed in the walk. Objects and lists below it are native; an awaitable result is
    completed like graphql-core completes it; an exception goes to `handle_field_error` at the field.
 

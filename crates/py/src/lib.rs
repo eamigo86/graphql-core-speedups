@@ -22,6 +22,8 @@ use crate::walk::{Aw, Glue, Walk};
 #[pyclass(frozen, module = "graphql_core_speedups._native")]
 pub struct Plan {
     root: Node,
+    /// How many called resolvers the plan has, for the per-walk staleness flags.
+    calls: usize,
     undefined: Py<PyAny>,
     mapping: Py<PyAny>,
     abort: Py<PyAny>,
@@ -45,8 +47,11 @@ impl Plan {
         abort: Py<PyAny>,
         glue: &Bound<'_, PyTuple>,
     ) -> PyResult<Self> {
+        let mut root = Node::parse(spec.as_any())?;
+        let calls = root.number_calls();
         Ok(Self {
-            root: Node::parse(spec.as_any())?,
+            root,
+            calls,
             undefined,
             mapping,
             abort,

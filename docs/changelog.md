@@ -33,6 +33,13 @@ Set in `Cargo.toml`.
   document's. Reusing one document object pays nothing for this. `bench/run.py` and `bench/compare.py` gain
   `small-fresh` and `large-fresh`, which parse on every call. An AST edited after parsing while keeping its
   `loc` is not told apart from the original; see [Limitations](usage/limitations.md).
+- **Fixed: a swapped resolver or a changed argument default is seen on called fields.** The plan snapshots
+  a custom resolver and the arguments coerced once, but 0.2.0's `execute_field` read both live. For a field
+  the walk calls, it now checks, once per field and root-field completion, that `field.resolve` is the
+  resolver of the plan and that `field.args`, its argument objects and their `default_value` and `default`
+  are those the cached arguments were built from; on any difference the field goes to `execute_field`.
+  Fields read natively without a call keep the documented snapshot rule (do not mutate an executed schema),
+  at zero cost.
 - A private class attribute `FastExecutor._native_resolvers` (False reproduces 0.2.0's delegation) exists for
   same-process benchmarks; it is not API.
 

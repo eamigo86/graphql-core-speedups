@@ -30,8 +30,25 @@ abort signal, an `is_awaitable` hook that is neither graphql-core's sentinel, gr
 class that overrides a method the native path skips. Inside a native execution, an object is native when at
 least one selected field is readable or callable natively. See [How it works](how-it-works.md#what-runs-natively).
 
+## Mutating a schema after it has been executed
+
 A schema must not be mutated once it has been executed with `FastExecutor`: the native plans snapshot each
-field's `resolve`, its marker and the type's `is_type_of`.
+field's `resolve`, its marker and the type's `is_type_of`. One exception is kept live, because graphql-core's
+`execute_field` reads it live and 0.2.0 delegated those fields to it: **a field with a custom resolver that the
+walk calls**. The first time the walk reaches such a field in the completion of a root field (a list of
+5,000 items checks once, not 5,000 times), it checks that
+
+- `field.resolve` is the very object the plan calls (so `mock.patch.object(field, "resolve", ...)` and
+  `field.resolve = None` are seen between executions);
+- when the field's arguments were coerced once (no variables, all declared arguments specified scalars),
+  `field.args` is the same dict holding the same argument objects, each with the same `default_value` and
+  `default` objects as when the plan was built.
+
+On any difference every call of that field in that completion is handed to `execute_field`, which is correct
+and slower; the plan is not rebuilt. Not checked, and snapshotted as before: fields read natively without a
+call (the default resolver and [marked](markers.md) resolvers), markers, `is_type_of`, an argument's `type`,
+`out_name` or a mutated default value, arguments added to a field that had none, and a custom resolver that
+is not callable.
 
 ## Plans are shared by documents with the same text
 
