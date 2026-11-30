@@ -1,7 +1,7 @@
 """Report whether each framework's users get FastExecutor's native path, and why not.
 
 One invocation per framework, each in its own uv environment (their graphql-core ranges
-differ), prints a short report and writes ``bench/results/v0.1/frameworks/NAME.txt``. From the
+differ), prints a short report and writes ``bench/results/v0.2/frameworks/NAME.txt``. From the
 repo root, with ``.`` building the accelerator (Rust, about a minute). ``--no-cache`` matters:
 uv does not rebuild a cached local directory when only its sources change, so without it the
 report can silently measure an older build.
@@ -10,8 +10,12 @@ report can silently measure an older build.
     $RUN --with strawberry-graphql --with . python -I bench/frameworks.py strawberry
     $RUN --with ariadne --with . python -I bench/frameworks.py ariadne
     $RUN --with graphene python -I bench/frameworks.py graphene
-    $RUN --with ~/Documents/Work/django-graphex --with . \
-        python -I bench/frameworks.py django-graphex
+    $RUN --with django-graphex --with . python -I bench/frameworks.py django-graphex
+
+The probe knows the 0.2.0 eligibility: a field is native-eligible when its resolver is None, the
+default resolver or carries a valid ``__graphql_speedups__`` marker, and the ``is_awaitable`` of the
+executor may be the sync sentinel, graphql-core's own or a marked hook. Reports of earlier
+versions stay under ``bench/results/v0.1``.
 
 graphene pins ``graphql-core<3.3``, so the accelerator cannot be installed with it: its report
 only shows the installed versions, the requirement and the resolver. No ``from __future__ import
@@ -72,6 +76,26 @@ def versions(package: str) -> None:
     say(f"{package} {md.version(package)} on graphql-core {graphql.__version__}")
 
 
+def native_readable(resolve: Any) -> str:
+    """Tell how the native path would read a field with this ``resolve``.
+
+    Args:
+        resolve: A field's ``resolve`` attribute.
+
+    Returns:
+        ``plain`` for None or the default resolver, ``marked <mode>`` for a valid marker,
+        ``no`` for any other resolver or when the accelerator is not installed.
+    """
+    if resolve is None or resolve is default_field_resolver:
+        return "plain"
+    try:
+        from graphql_core_speedups import executor as ex
+    except ImportError:  # graphene cannot install the accelerator
+        return "no"
+    marker = ex._read_marker(resolve)
+    return "no" if marker is None else f"marked {marker[0]}"
+
+
 def resolve_line(label: str, schema: Any, type_name: str, field: str) -> None:
     """Report the ``resolve`` of one plain attribute field.
 
@@ -82,9 +106,10 @@ def resolve_line(label: str, schema: Any, type_name: str, field: str) -> None:
         field: The field name.
     """
     resolve = schema.type_map[type_name].fields[field].resolve
+    how = native_readable(resolve)
     say(
         f"{label}: {type_name}.{field}.resolve = {qualname(resolve)} "
-        f"(native-eligible: {resolve is None})"
+        f"(native-eligible: {how != 'no'}; read: {how})"
     )
 
 
@@ -95,7 +120,6 @@ def probe(run: Any, executor_class: Any) -> None:
         run: Callable taking an executor class (or None) and returning a comparable result.
         executor_class: The class to plug in through the framework's supported hook.
     """
-    from graphql.execution.execute import assume_not_awaitable
     from graphql.execution.incremental.incremental_executor import IncrementalExecutor
     from graphql_core_speedups import executor as ex
 
@@ -142,15 +166,24 @@ def probe(run: Any, executor_class: Any) -> None:
         e, cls = built[0]
         mm = e.middleware_manager
         mw = "None" if mm is None else f"{len(mm.middlewares)} middleware(s)"
+        aw = ex._awaitable_mode(e.is_awaitable)
+        if aw is None:
+            aw_kind = "the sync sentinel"
+        elif aw is True:
+            aw_kind = "graphql-core's is_awaitable"
+        elif aw is ex._UNSUPPORTED:
+            aw_kind = f"an unmarked hook ({getattr(e.is_awaitable, '__qualname__', '?')})"
+        else:
+            aw_kind = "a marked hook"
         checks = {
-            "is_awaitable is the sync sentinel": e.is_awaitable is assume_not_awaitable,
+            "is_awaitable is supported": aw is not ex._UNSUPPORTED,
             "no middleware": mm is None or not mm.middlewares,
             "field_resolver is default": e.field_resolver is default_field_resolver,
             "abort_signal is None": e.abort_signal is None,
             "document static": ex._document_is_static(e.operation, e.fragment_definitions),
             "class keeps skipped methods": not ex._overrides_skipped(cls),
         }
-        say(f"  is_awaitable is the sync sentinel: {checks['is_awaitable is the sync sentinel']}")
+        say(f"  is_awaitable is {aw_kind}; supported: {checks['is_awaitable is supported']}")
         say(f"  middleware manager: {mw}")
         for key in list(checks)[2:]:
             say(f"  {key}: {checks[key]}")
@@ -162,10 +195,11 @@ def probe(run: Any, executor_class: Any) -> None:
     if not built:
         verdict = "no - FastExecutor was never built"
     elif not built[0][0]._fast:
-        verdict = "no - blocked by: " + ", ".join(k for k, ok in checks.items() if not ok)
+        verdict = "no - failed check: " + ", ".join(k for k, ok in checks.items() if not ok)
     elif n_fast >= n_plain:
         verdict = (
-            "no - eligible, but no field took the native path (no plain field with resolve None)"
+            "no - eligible, but no field took the native path "
+            "(no object has a field with resolve None or a marked resolver)"
         )
     else:
         verdict = "yes"
@@ -537,7 +571,7 @@ def main() -> None:
     """Run the report named on the command line and write it to the results directory."""
     name = sys.argv[1]
     REPORTS[name]()
-    out = Path(__file__).parent / "results" / "v0.1" / "frameworks"
+    out = Path(__file__).parent / "results" / "v0.2" / "frameworks"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{name}.txt").write_text("\n".join(OUT) + "\n")
     if FAILED:
