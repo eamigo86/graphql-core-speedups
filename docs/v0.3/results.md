@@ -6,7 +6,9 @@
 
 **Every framework was timed with and without `FastExecutor`: large responses gain 8–17× where the native
 path applies, small web queries gain 1.015–1.056×, Strawberry and django-graphex 4.4.0 gain nothing as shipped,
-and even with markers django-graphex gains only 1.03–1.67×, because the ORM and the view dominate.**
+and even with markers django-graphex gains only 1.03–1.67×, because the ORM and the view dominate. With the
+middleware scoping of django-graphex PR #273 (not in a release yet), its playground gains 1.103× from
+`FastExecutor`; the larger part of the gain there, 1.431×, is django-graphex's own and needs no library.**
 
 Speed-up = median without `FastExecutor` / median with it. "Native" is whether the native path ran
 (on large, `execute_field` calls drop from 95,001 to 1 for graphql-core; the exact counts per row are in the recorded files).
@@ -23,6 +25,7 @@ Speed-up = median without `FastExecutor` / median with it. "Native" is whether t
 | | `execute` (async) | 16.927× | 1.045× | 5.594× | yes |
 | **django-graphex** 4.4.0 (PyPI) | `GraphQLView` | 0.995× | 0.968× | 1.001× | no |
 | django-graphex with markers (branch `feat/speedups-markers`, django-graphex PR #271, **unreleased**) | `GraphQLView` | 1.667× | 1.040× | 1.675× | yes |
+| django-graphex with middleware scoping (django-graphex PR #273, **not in a release yet**), playground as configured | `GraphQLView` | 1.103× | 1.000× | not measured | yes |
 | **FastAPI** 0.165.0 | `def` + `graphql_sync` | 11.751× | 1.018× | not measured | yes |
 | | `async def` + `graphql` | 9.527× | 1.030× | not measured | yes |
 | **Litestar** 2.25.0 | sync + `sync_to_thread` | 14.415× | 1.015× | not measured | yes |
@@ -58,6 +61,7 @@ spends some time).
 | Strawberry (b) `execute` (async) | 155.849 ms (94.1 %) | 29.951 µs (4.3 %) | Same. |
 | django-graphex 4.4.0 | −0.040 ms (−0.5 %) | −44.086 µs (−3.3 %) | No native path: unmarked hook and resolvers. |
 | django-graphex, markers (PR #271) | 3.388 ms (40.0 %) | 50.726 µs (3.8 %) | Native, but the ORM and the view are most of the request. |
+| django-graphex, middleware scoping (PR #273), playground | 2.954 ms (9.3 %) | 0.000 ms (0.0 %) | Native with the playground's real middleware; the ORM, the view and 28.767 ms of the request stay. |
 | FastAPI `def` | 144.544 ms (91.5 %) | 25.093 µs (1.8 %) | Native; routing, parse, validation and JSON surround it. |
 | FastAPI `async def` | 159.722 ms (89.5 %) | 38.010 µs (3.0 %) | Same. |
 | Litestar sync | 144.104 ms (93.1 %) | 14.403 µs (1.5 %) | Same. |
@@ -126,7 +130,8 @@ spends some time).
   JSON response, which `FastExecutor` does not touch (not profiled separately). Small saves 50.726 µs of
   1.321 ms, 3.8 %. The large response has 2002 `execute_field` calls where the bare library has 95,001, so
   there is far less execution to remove (inference from the counts).
-- **In django-graphex's own playground, as shipped: no native path.** The three middleware entries disable it:
+- **In django-graphex's own playground, as shipped in 4.4.0 (without PR #273): no native path.**
+  The three middleware entries disable it:
   `failing conditions: ['no middleware']`, `_fast=False`, `execute_field` 1143 → 1143, large 43.750 → 43.091 ms
   (1.02×), small 0.428 → 0.431 ms (0.99×).
 - **Playground with markers and `middleware=[]`: 1.11× large, 1.03× small.** `failing conditions: none`,
@@ -137,7 +142,28 @@ spends some time).
   **The 3 middleware entries cost more than the library saves:** the plain large arm is 43.750 ms with them
   and 29.543 ms without (about 14.2 ms, 32 % of the request), against 2.916 ms saved by `FastExecutor`. Both
   configurations ran in the same benchmark run, one after the other, not interleaved with each other.
-- **Verdict:** the gain is not significant. Only a synthetic model schema at its largest size reaches 1.67×.
+- **With the middleware scoping of django-graphex PR #273 (not in a release yet), the playground opens
+  the native path with its real middleware settings.** The HTTP view runs each bundled middleware only on
+  documents it can act on (introspection for `__schema` and `__type`, authentication for a private field name,
+  directives for a registered custom directive), so an anonymous document runs with no middleware.
+  Diagnosis on the scoped view: `_fast=True`, `failing conditions: none`. Large, plain / `FastExecutor`:
+  31.721 / 28.767 ms; small: 0.459 / 0.459 ms.
+    - **Attribution.** Scoping alone is 1.431× on large (45.391 → 31.721 ms): django-graphex's own change, and
+      every django-graphex user gets it, with no library needed. `FastExecutor` adds **1.103×** on large
+      (2.954 ms of 31.721 ms, 9.3 %) and **1.000×** on small. Scoping plus `FastExecutor` against the view
+      before scoping is 1.578× (45.391 → 28.767 ms). None of the 1.431× belongs to this library.
+    - **Where the middleware cost went.** With all three on, the large query takes 46.793 ms against 32.992 ms
+      with none (+13.800 ms). With all three on but django-graphex's per-field coroutine observer off, 35.127 ms
+      (+2.135 ms): the observer is 11.665 ms of the 13.800 ms (84.5 %), the middleware themselves the rest.
+      Small: +0.039 ms with all three, +0.003 ms without the observer.
+    - **Source.** `django-graphex-middleware-scoping.txt` (django-graphex's recorded
+      `benchmarks/results/middleware-cost/playground.txt`, commit `196f7d0`). Its `middleware=[]` arms
+      (31.873 / 29.270 ms large) are close to the scoped arms, so scoping leaves little middleware cost on
+      anonymous documents.
+- **Verdict:** for django-graphex 4.4.0 (without PR #273), the library's gain is not
+  significant: only a synthetic model schema at its largest size reaches 1.67×, and the playground gains about
+  1.10×. With PR #273 the playground still gains about 1.10× from `FastExecutor` (1.103× large, 1.000×
+  small); the bigger gain, 1.431×, comes from django-graphex's scoping.
 
 ### FastAPI, Litestar, Django
 
@@ -173,7 +199,7 @@ fast arm, which grows by the cost of the resolver calls. django-graphex `mixed` 
 - **Gain is small** when something else dominates: parsing and validation on small queries (every framework,
   1.015–1.056×), the ORM and the view in django-graphex (1.03–1.67×).
 - **No gain** when the native path is not taken: Strawberry (a), django-graphex 4.4.0, and django-graphex as
-  shipped with middleware.
+  shipped with middleware (without PR #273).
 
 ## Library cases
 
@@ -219,7 +245,11 @@ fast arm, which grows by the cost of the resolver calls. django-graphex `mixed` 
   tree, native extension loaded; the playground: `01bd727`, the same library code, with django-graphex `e458452`), ariadne 1.1.1, strawberry-graphql 0.341.3, django-graphex 4.4.0, Django 6.1.3,
   FastAPI 0.165.0 (Starlette 1.10.0, httpx 0.29.0, pydantic 2.14.4), Litestar 2.25.0. Run on 2026-11-30, 10:04–10:25 UTC.
 - **Files:** `bench/results/v0.3/compare-3.3.2.{json,txt}`, `bench/results/v0.3/frameworks-perf/*.{json,txt}`
-  and `django-graphex-playground.txt`.
+  `django-graphex-playground.txt` and `django-graphex-middleware-scoping.txt` (below).
+- **Middleware-scoping run:** django-graphex's own `benchmarks/results/middleware-cost/playground.txt` at its
+  commit `196f7d0`, copied verbatim. django-graphex git `5d272f3` (PR #273), Python 3.14.0, Django 6.0.8,
+  graphql-core 3.3.2, graphql-core-speedups 0.3.0, GC enabled, 1 warm-up + 21 interleaved rounds, medians. It
+  was recorded by django-graphex's benchmark, not by `bench/frameworks_perf.py`, and is not rerun here.
 - **Commands** (repo root; the script and log of the run live outside the repository):
 
 ```bash
@@ -263,6 +293,8 @@ git -C /Users/eamigo/Documents/Work/django-graphex worktree remove --force \
   `optimized_is_awaitable`; Strawberry does not, and nothing is promised from its maintainers.
 - **The django-graphex markers are unreleased.** They live in django-graphex PR #271 (branch
   `feat/speedups-markers`, commit `f70e895`), not in 4.4.0.
+- **django-graphex PR #273 is not in a release yet.** Its figures are from one playground on one machine, GC
+  enabled, not the harness.
 - **Graphene** is not compatible and was not timed.
 - **The playground ran on `01bd727`,** which has the same library code as `a08549b` plus documentation, with
   django-graphex at `e458452` (its benchmark's diagnosis made tolerant of speedups internals).
