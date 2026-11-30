@@ -5,6 +5,8 @@ execution. Plug it in with one argument; results are graphql-core's own.
 
 > **Status: v0.1.** Synchronous execution only, pinned to graphql-core **3.3.2**. Measured results:
 > [docs/v0.1/results.md](docs/v0.1/results.md). Design: [RFC 0001](docs/rfc/0001-graphql-core-accelerator.md).
+>
+> Documentation: <https://eamigo86.github.io/graphql-core-speedups/>
 
 ## What to expect
 

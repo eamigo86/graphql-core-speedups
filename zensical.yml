@@ -1,0 +1,112 @@
+site_name: graphql-core-speedups
+site_description: Optional Rust accelerator for graphql-core execution — one argument, graphql-core's own results
+site_author: Ernesto Perez Amigo
+site_url: https://eamigo86.github.io/graphql-core-speedups/
+
+repo_name: eamigo86/graphql-core-speedups
+repo_url: https://github.com/eamigo86/graphql-core-speedups
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  custom_dir: docs-overrides
+  # Keep the Material for MkDocs look & feel under Zensical (vs. the new "modern" default).
+  variant: classic
+  palette:
+    # Light mode is the default (first entry); the toggle switches to dark.
+    # No `media` query, so it does not follow the OS dark/light preference.
+    - scheme: default
+      primary: light blue
+      accent: light blue
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    # Dark mode (opt-in via the toggle)
+    - scheme: slate
+      primary: light blue
+      accent: light blue
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.expand
+    - navigation.path
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - search.suggest
+    - content.tabs.link
+    - content.code.copy
+    - content.action.edit
+    - content.action.view
+  icon:
+    repo: fontawesome/brands/github
+    edit: material/pencil
+    view: material/eye
+
+plugins:
+  - search:
+      lang: en
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - attr_list
+  # Render inline icons/emoji like :material-star: (Zensical bundles the icon sets
+  # and extends pymdownx.emoji; the zensical.* namespace is required for icon SVGs).
+  - pymdownx.emoji:
+      emoji_index: !!python/name:zensical.extensions.emoji.twemoji
+      emoji_generator: !!python/name:zensical.extensions.emoji.to_svg
+  - md_in_html
+  - tables
+  - footnotes
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Getting Started:
+    - Installation: installation.md
+    - Quick Start: quickstart.md
+    - Why an accelerator?: why.md
+  - User Guide:
+    - How it works: usage/how-it-works.md
+    - Frameworks: usage/frameworks.md
+    - Correctness: usage/correctness.md
+    - Limitations: usage/limitations.md
+  - Benchmarks:
+    - Overview: benchmarks.md
+    - v0.1 results: v0.1/results.md
+  - API Reference:
+    - FastExecutor: api/fast-executor.md
+  - Design:
+    - "RFC 0001: the accelerator": rfc/0001-graphql-core-accelerator.md
+    - "Spike 01: baseline": spike/01-baseline.md
+    - "Spike 02: result": spike/02-result.md
+  - Development:
+    - Contributing: contributing.md
+    - Release process: releasing.md
+    - Changelog: changelog.md
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/eamigo86/graphql-core-speedups
+    - icon: fontawesome/brands/python
+      link: https://pypi.org/project/graphql-core-speedups/
+
+copyright: Copyright &copy; 2026 Ernesto Perez Amigo
