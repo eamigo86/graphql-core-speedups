@@ -11,9 +11,11 @@ from graphql_core_speedups import FastExecutor
 result = execute_sync(schema, document, root_value, executor_class=FastExecutor)
 ```
 
-!!! note "Status: v0.1"
-    Synchronous execution only, tested with graphql-core **3.3.1** and **3.3.2**. See [Limitations](usage/limitations.md)
-    for what is not covered yet.
+!!! note "Status: v0.1.0 released, 0.2.0 unreleased"
+    Tested with graphql-core **3.3.1** and **3.3.2**. The released 0.1.x is synchronous only and native per
+    whole object. The 0.2.0 branch (not on PyPI) adds mixed objects, native async execution, framework
+    [markers](usage/markers.md) and `is_type_of`; see the [Changelog](changelog.md). The figures below are
+    the measured v0.1 ones. See [Limitations](usage/limitations.md) for what is not covered.
 
 ## What to expect
 

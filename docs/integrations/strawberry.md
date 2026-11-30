@@ -1,7 +1,7 @@
 # Strawberry
 
 Strawberry 0.341.3 runs on graphql-core 3.3.2. `FastExecutor` works with it and returns identical results,
-but Strawberry does not reach the native path today.
+but Strawberry does not reach the native path, with the released 0.1.0 or with 0.2.0 (unreleased).
 
 ## Install
 
@@ -55,17 +55,20 @@ The same `schema` works with Strawberry's routers and views; see
 
 Identical results and no speed-up. Observed:
 
-| Entry point | Result equals plain | Native path | How it was observed |
-|-------------|---------------------|-------------|---------------------|
-| `schema.execute_sync` | yes | no | executor became `_FallbackFast`; `execute_field` calls 5 → 5 |
-| `await schema.execute` | yes | no | same |
+| Entry point | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+|-------------|---------------------|-------------------------------|---------------------------------|---------------------|
+| `schema.execute_sync` | yes | no | no | executor became `_FallbackFast`; `execute_field` calls 5 → 5 |
+| `await schema.execute` | yes | no | no | same |
+| FastAPI `GraphQLRouter`, Django `GraphQLView`, Litestar controller | yes | no | no | executor became `_FallbackFast` with `optimized_is_awaitable`; calls 5 |
 
-Versions: strawberry-graphql 0.341.3, graphql-core 3.3.2, graphql-core-speedups 0.1.0.
+Versions: strawberry-graphql 0.341.3, graphql-core 3.3.2, graphql-core-speedups 0.1.0 (released) and 0.2.0
+(built from the `feat/framework-reach` branch, unreleased).
 
-Strawberry always passes its own `is_awaitable` (`optimized_is_awaitable`), even from `execute_sync`, and
-v0.1 runs natively only with graphql-core's synchronous sentinel. Strawberry also gives every field a
-resolver (`_get_basic_result`) and sets `is_type_of` on types that implement an interface, which v0.1 does
-not support natively either.
+Strawberry always passes its own `is_awaitable` (`optimized_is_awaitable`), even from `execute_sync`. 0.2.0
+accepts the sync sentinel, graphql-core's own hook and a [marked](../usage/markers.md#is_awaitable-hooks) hook,
+and Strawberry's is unmarked, so the whole operation stays in graphql-core. Its objects would have no native
+field either: every field gets a resolver (`_get_basic_result`), which is unmarked, so each field would be
+delegated.
 
 **The cost.** The combined class is no slower than Strawberry alone: 1.01× in the gate (1,000 people with 3
 friends each, `Schema.execute_sync`, interleaved; target 0.95× or better). When the native path is not
@@ -73,6 +76,17 @@ available, the combined class switches to graphql-core's own object and list com
 (`_FallbackFast`) and keeps Strawberry's `build_resolve_info`. See
 [Framework reach](../v0.1/results.md#framework-reach).
 
-!!! note "Possible future work"
-    Support for an `is_awaitable` hook in `FastExecutor` and for native `is_type_of` is listed under
-    [Limitations](../usage/limitations.md#not-in-v01). Nothing is promised.
+## What would make it native
+
+0.2.0 (unreleased) reads `is_type_of` natively, which removes one blocker. Two things in Strawberry would
+still have to carry a [marker](../usage/markers.md):
+
+- `_get_basic_result`, the resolver of basic fields, would carry `("attr", name, "getattr_strict")` for the
+  field's Python name. It calls `field.get_result`, which for a basic field reads the attribute with
+  Strawberry's configurable `default_resolver`; the marker is true only for the default, `getattr`;
+- `optimized_is_awaitable` would carry `("is_awaitable", "builtins_not_awaitable")`. In 0.341.3 it returns
+  False for exact `None`, `bool`, `int`, `float`, `str`, `list`, `tuple` and `dict` values (among others)
+  before falling back to graphql-core's own check, which is what the marker promises.
+
+This is a description of what the executor checks, not a plan or a request: Strawberry was not modified,
+and nothing is promised from its maintainers.

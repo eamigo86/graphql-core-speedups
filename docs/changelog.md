@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+On the `feat/framework-reach` branch; not tagged, not on PyPI (0.1.0 is the only release). Set in `Cargo.toml`.
+
+- **Mixed objects.** An object is native when at least one selected field is natively readable. Its other
+  fields (custom resolver, arguments, abstract type) go to graphql-core's own `execute_field`. Objects whose
+  selected fields are all delegated stay in graphql-core. In 0.1.x one non-native field kept the whole object
+  in graphql-core.
+- **Async execution is native.** The executor accepts graphql-core's `execute_sync` sentinel, graphql-core's
+  own `is_awaitable` (`await graphql(...)`, `execute()`, ASGI apps, `async def` routes) and `is_awaitable`
+  hooks marked `("is_awaitable", "builtins_not_awaitable")`. Awaitables, including those from delegated
+  resolvers, `is_type_of` and list items, are completed like graphql-core.
+- **Marked attribute resolvers.** `("attr", name, "dict_or_getattr_none")` (django-graphex closure
+  semantics) and `("attr", name, "getattr_strict")` (Strawberry basic-field semantics) are read natively and
+  never called. The marker is validated strictly; anything else is unmarked. See
+  [Markers](usage/markers.md).
+- **`is_type_of` is checked natively**, once per object, before any field is read.
+- **Fix.** A list that grows while it is being completed now matches graphql-core (items appended by a
+  delegated resolver are completed too).
+- **Integrations re-observed with this branch** ([Integrations](integrations/index.md)): the async
+  `graphql()` and ASGI app of Ariadne, and the async handlers of Django, FastAPI and Litestar that await
+  `graphql(...)`, are now native. Strawberry and the released django-graphex 4.4.0 are still not: their
+  hook and resolvers have no markers. A separate django-graphex pull request adds them.
+- `bench/frameworks.py` knows markers and hooks; its reports are under `bench/results/v0.2/frameworks/`.
+
+Measured on one machine (Apple M3 Max, CPython 3.12.11, graphql-core 3.3.2), `bench.compare --repeat 21`,
+recorded in `bench/results/v0.2/compare-3.3.2.json`, plain against `FastExecutor` interleaved:
+
+| Case | Speed-up | Fast IQR % |
+|------|---------:|-----------:|
+| large | 15.27× | 4.8 |
+| small | 4.19× | 1.5 |
+| fallback (introspection) | 1.01× | 1.5 |
+| mixed (resolvers on `Person.name`, `Pet.name`) | 6.95× | 100.4 |
+| mixed-marked (the same resolvers marked) | 8.06× | 5.9 |
+
+The 0.1.0 figure for `mixed` was 1.47× ([v0.1 results](v0.1/results.md#mixed-schema)). The `mixed` figure
+above is not reliable: its fast timings have an IQR of 100.4 %. The machine was shared with other running
+work, and the results move between runs of the same build: a second run
+(`bench/results/v0.2/compare-3.3.2-rerun.json`) gave large 14.82×, small 4.16×, fallback 1.01×, mixed 6.62×
+(fast IQR 93.1 %) and mixed-marked 8.06×. Two earlier runs of the same code, before the version bump, are recorded too:
+`bench/results/v0.2/compare-3.3.2-f3f4.json` (large 13.89×, small 4.24×, fallback 1.00×, mixed 3.45×,
+mixed-marked 7.93×) and `compare-3.3.2-mixed-rerun.json` (mixed 6.33×, mixed-marked 13.88×). Quote ranges, not one figure. graphql-core's own `tests/execution` suite with
+`FastExecutor` as the default executor: 3.3.2 passes 738/738 and 3.3.1 688/688, no differences
+(`bench/results/v0.2/upstream-summary-3.3.2.txt`, `upstream-3.3.1.txt`).
+
 ## 0.1.1
 
 - graphql-core is now required as `>=3.3.1,<3.4` instead of exactly `3.3.2`. CI tests 3.3.1 and 3.3.2 on

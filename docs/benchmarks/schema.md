@@ -153,8 +153,9 @@ The root value is `make_root(1)`.
 
 ### Mixed: custom resolvers
 
-The large query on a schema where `Person.name` and `Pet.name` have a custom resolver. Result:
-[1.47×](../v0.1/results.md#mixed-schema).
+The large query on a schema where `Person.name` and `Pet.name` have a custom resolver. Result with the
+released 0.1.0: [1.47×](../v0.1/results.md#mixed-schema); with 0.2.0 (unreleased): see the
+[benchmarks overview](../benchmarks.md#020-unreleased).
 
 ```python
 from graphql import build_schema
@@ -169,11 +170,15 @@ for type_name in ("Person", "Pet"):
     schema.type_map[type_name].fields["name"].resolve = resolve_name
 ```
 
-The query, root value (`make_root(5000)`) and expected data are those of the large case. Every `Person` and
-every `Pet` is completed by graphql-core, because one of its fields has a custom resolver. The `address`,
-`job`, `partner` and `school` objects keep the default resolver, so `FastExecutor` completes them natively:
-4 native subtrees per person, 20,000 entered from graphql-core per execution. One custom leaf per object
-gives up most of the large-case speed-up, without a regression.
+The query, root value (`make_root(5000)`) and expected data are those of the large case. With 0.1.0, every
+`Person` and every `Pet` was completed by graphql-core, because one of its fields has a custom resolver; only
+the `address`, `job`, `partner` and `school` objects below were native (4 native subtrees per person, 20,000
+entered from graphql-core per execution). With 0.2.0 (unreleased) `Person` and `Pet` are mixed objects: their
+plain fields are read natively and only `name` goes to graphql-core's `execute_field`.
+
+The `mixed-marked` case of `bench/mixed.py` is the same schema with the resolver marked as the attribute read
+it is (`("attr", "name", "getattr_strict")`, see [Markers](../usage/markers.md)), so nothing below the root
+field reaches graphql-core.
 
 ### Introspection
 

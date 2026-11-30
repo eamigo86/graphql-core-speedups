@@ -7,15 +7,17 @@ persons) is the case this project starts from.
 
 ## What it does
 
-`FastExecutor` completes a subtree in Rust when the whole subtree is plain: default resolver, no arguments,
-no `is_type_of`. Everything else runs in graphql-core unchanged. Where the native path applies, the results
+`FastExecutor` completes an object in Rust when at least one of its fields is natively readable: default
+resolver with no arguments, or a resolver [marked](usage/markers.md) as a plain attribute read (0.2.0,
+unreleased; 0.1.x required every field of the object to be plain). Its other fields, and everything the
+native path cannot take, run in graphql-core unchanged. Where the native path applies, the results
 are graphql-core's own, including errors, paths and null propagation
 ([Correctness](usage/correctness.md)).
 
 ## What it does not do
 
 - It does not speed up custom resolvers: each one hands control back to Python.
-- It does not support async execution in v0.1 ([Limitations](usage/limitations.md)).
+- It does not make async execution native in v0.1.x. 0.2.0 (unreleased) does ([Limitations](usage/limitations.md)).
 - It does not replace graphql-core. It is an optional executor class on top of it, and graphql-core stays
   pure Python for everyone who does not install this package.
 
