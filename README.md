@@ -36,6 +36,7 @@ resolver hands control back to Python.
 | Strawberry, as shipped (`execute_sync` / `execute`) | 0.994× / 0.998× (no native path) | 0.998× / 1.014× |
 | django-graphex 4.4.0 (PyPI) | 0.995× (no native path) | 0.968× |
 | django-graphex with markers (unreleased PR) | 1.667× | 1.040× |
+| django-graphex with middleware scoping (PR #273, unreleased), playground | 1.103× | 1.000× |
 
 Small queries in web frameworks gain little because parsing and validation dominate. Strawberry and
 django-graphex 4.4.0 gain nothing as shipped, and django-graphex gains little even with markers (the ORM and
@@ -136,7 +137,9 @@ before the cost of its own override.
 - **django-graphex** 4.4.0 does not reach the native path: it has no markers yet (0.995× large). With the
   markers of the unreleased django-graphex PR #271 and `middleware=[]`: 1.667× on a model schema, 1.11× on its
   playground (large); ORM and view work dominate. With the playground's 3 middleware entries there is no native
-  path: any middleware disables it.
+  path: any middleware disables it. With django-graphex PR #273 (middleware scoping, unreleased) the
+  playground's real settings open the native path: `FastExecutor` adds 1.103× large, on top of 1.431× that the
+  scoping alone gives, which is django-graphex's gain.
 - **graphene** does not support graphql-core 3.3.
 
 Details: [Integrations](docs/integrations/index.md), [0.3.0 results](docs/v0.3/results.md) and

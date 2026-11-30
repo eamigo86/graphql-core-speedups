@@ -4,17 +4,25 @@
 models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same range as `graphql-core-speedups`).
 `FastExecutor` plugs into its views and returns identical results.
 
-!!! warning "Verdict: no meaningful gain with django-graphex"
-    - **As shipped (django-graphex 4.4.0): no gain.** The native path is not reached: 0.995× large, 0.968× small,
+!!! warning "Verdict: a small gain from this library; django-graphex's own scoping gains more"
+    - **As shipped (django-graphex 4.4.0, and current main without PR #273): no gain.** The native path is not reached: 0.995× large, 0.968× small,
       `execute_field` 2002 → 2002. Its resolvers and its `is_awaitable` hook carry no
       [markers](../usage/markers.md). Any `DJANGO_GRAPHEX["MIDDLEWARE"]` entry also disables the native path:
       the playground configures 3 (`failing conditions: ['no middleware']`, 1143 → 1143). django-graphex
       itself configures none by default.
+    - **With the middleware scoping of
+      [django-graphex PR #273](https://github.com/eamigo86/django-graphex/pull/273) (open, not in a release
+      yet),** the playground's real middleware settings open the native path (`failing conditions: none`).
+      Large: 1.103× from `FastExecutor` (31.721 → 28.767 ms) and 1.000× small. **Scoping alone is 1.431× on
+      large** (45.391 → 31.721 ms): it is django-graphex's change, every django-graphex user gets it, and no
+      library is needed. Scoping plus `FastExecutor` is 1.578× against the view before scoping. The middleware
+      cost was mostly django-graphex's own per-field observer (11.665 ms of 13.800 ms).
     - **With the markers of django-graphex PR #271 (not in a release yet) and `middleware=[]`:** about 1.1× large
       (1.11×) and 1.03× small in django-graphex's playground, and 1.67× only on the harness's model schema at its
       largest size (1.040× small). The ORM and the view dominate the request, and `FastExecutor` replaces only
       execution.
-    - **The gain is not significant,** so this page is for completeness, not a recommendation. The reason for
+    - **The gain from this library is not significant** (about 1.1× on large at best, on the playground), so
+      this page is for completeness, not a recommendation. The reason for
       every number is in [Why each case gains, or not](../v0.3/results.md#why-each-case-gains-or-not).
     - The steps below are safe to follow: results are identical.
 
@@ -152,7 +160,7 @@ different version of this package.
 |---------|-------|------------|
 | `ImproperlyConfigured`: `executor_class and execution_context_class must reference the same class` | both arguments given, with different classes (observed) | pass only `executor_class` |
 | HTTP 500 with "Async execution is not supported by this HTTP view" | a resolver or middleware returns an awaitable (observed with an `async def` resolver) | make it synchronous; `FastExecutor` is not the cause |
-| Results are right but nothing is faster | expected with 4.4.0, and with any release while `DJANGO_GRAPHEX["MIDDLEWARE"]` has entries (see above) | wait for a django-graphex release with markers, and pass `middleware=[]` if you can drop its middleware |
+| Results are right but nothing is faster | expected with 4.4.0, and with any release that has no markers or no middleware scoping while `DJANGO_GRAPHEX["MIDDLEWARE"]` has entries (see above) | wait for a django-graphex release with markers and PR #273, or pass `middleware=[]` if you can drop its middleware |
 
 ## Markers (unreleased)
 

@@ -23,7 +23,8 @@ control arm. The summary table, the library cases, the commands and the limits a
 [0.3.0 results](v0.3/results.md); the recorded files are in `bench/results/v0.3/`. In short: large responses
 gain 8.331–17.275× where the native path applies, small web queries 1.015–1.056×, and Strawberry and
 django-graphex 4.4.0 gain nothing (0.968–1.014×) as shipped; django-graphex with markers gains 1.03–1.67×
-because the ORM and the view dominate. The reason for each case is in
+because the ORM and the view dominate. With django-graphex PR #273 (middleware scoping, unreleased) its
+playground gains 1.103× from `FastExecutor`; the scoping itself is 1.431× and is django-graphex's. The reason for each case is in
 [Why each case gains, or not](v0.3/results.md#why-each-case-gains-or-not).
 
 `bench.compare --repeat 21` (`bench/results/v0.3/compare-3.3.2.json`), same machine, which was under load

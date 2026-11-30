@@ -56,6 +56,8 @@ Set in `Cargo.toml`.
   0.979–1.014× (no native path); django-graphex 4.4.0 0.995× large (no native path), and 1.667× with the
   unreleased markers PR; Graphene is not compatible. Middleware disables the native path. The results page
   now explains, case by case, why each framework gains or not (django-graphex: the gain is not significant).
+  It also adds django-graphex with the middleware scoping of its PR #273 (unreleased): 1.103× large and 1.000×
+  small from `FastExecutor`, on top of a 1.431× gain from the scoping alone, which is django-graphex's.
 - **Fixed: a swapped resolver or a changed argument default is seen on called fields.** The plan snapshots
   a custom resolver and the arguments coerced once, but 0.2.0's `execute_field` read both live. For a field
   the walk calls, it now checks, once per field and root-field completion, that `field.resolve` is the
