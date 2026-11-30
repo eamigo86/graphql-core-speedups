@@ -171,6 +171,22 @@ def dist_source(name: str) -> str:
     return f"{info.get('url')}@{commit}" if commit else str(info.get("url"))
 
 
+def machine_line(env: dict[str, Any]) -> str:
+    """Format the header line that names the interpreter and the machine.
+
+    Args:
+        env: The mapping returned by ``bench._harness.environment``.
+
+    Returns:
+        One line; the power source is only there where the platform reports one (macOS).
+    """
+    line = (
+        f"python {env['python_version']}, {env['cpu_brand'] or 'unknown CPU'} "
+        f"({env['cpu_count']} cpus), {env['os']} {env['os_release']}"
+    )
+    return f"{line}, power: {env['power_source']}" if env["power_source"] else line
+
+
 class Report:
     """The rows, lines and environment of one framework's run."""
 
@@ -285,8 +301,7 @@ class Report:
         lines = [
             f"{self.name}: with and without FastExecutor, interleaved in one process, "
             f"repeat {self.repeat}, large = {self.large} persons",
-            f"python {env['python_version']}, {env['cpu_brand']} ({env['cpu_count']} cpus), "
-            f"{env['os']} {env['os_release']}, power: {env['power_source']}",
+            machine_line(env),
             f"speedups git {env['speedups_git_sha']}"
             f"{' (dirty)' if env['speedups_git_dirty'] else ''}, "
             f"native extension: {env['native_extension']}",

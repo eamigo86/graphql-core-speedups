@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 
-from bench.frameworks_perf import Report, ResultMismatch
+from bench import _harness as harness
+from bench.frameworks_perf import Report, ResultMismatch, machine_line
 
 
 def _report() -> Report:
@@ -44,3 +45,46 @@ def test_identical_errors_are_not_a_benchmark() -> None:
     failed = {"data": None, "errors": [{"message": "x"}]}
     with pytest.raises(ResultMismatch, match="errors or no data"):
         _compare(failed, failed)
+
+
+def _linux_env(**over: Any) -> dict[str, Any]:
+    """Return an ``environment()`` mapping as a Linux runner reports it."""
+    env: dict[str, Any] = {
+        "python_version": "3.12.1",
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_count": 4,
+        "os": "Linux",
+        "os_release": "6.8.0-azure",
+        "power_source": None,
+    }
+    env.update(over)
+    return env
+
+
+def test_machine_line_on_linux_has_no_power_or_none() -> None:
+    """Linux has no ``pmset``: the header names the CPU and drops the power clause."""
+    line = machine_line(_linux_env())
+    assert line == "python 3.12.1, AMD EPYC 7763 64-Core Processor (4 cpus), Linux 6.8.0-azure"
+
+
+def test_machine_line_on_macos_is_unchanged() -> None:
+    """The Darwin header keeps the power source."""
+    line = machine_line(
+        _linux_env(cpu_brand="Apple M3 Max", os="Darwin", os_release="25.0", power_source="AC")
+    )
+    assert line == "python 3.12.1, Apple M3 Max (4 cpus), Darwin 25.0, power: AC"
+
+
+def test_machine_line_with_unknown_cpu_falls_back_to_machine() -> None:
+    """A CPU that cannot be named is reported as ``unknown CPU``, never ``None``."""
+    assert "unknown CPU" in machine_line(_linux_env(cpu_brand=None))
+
+
+def test_cpu_brand_on_linux_falls_back_to_lscpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An aarch64 ``/proc/cpuinfo`` has no ``model name``: ``lscpu`` supplies it."""
+    monkeypatch.setattr(harness.sys, "platform", "linux")
+    monkeypatch.setattr(harness, "_read_cpuinfo", lambda: "processor\t: 0\nBogoMIPS\t: 50\n")
+    monkeypatch.setattr(
+        harness, "_run", lambda *cmd: "Architecture: aarch64\nModel name:   Neoverse-N1\n"
+    )
+    assert harness._cpu_brand() == "Neoverse-N1"
