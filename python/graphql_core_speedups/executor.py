@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import graphql
 from graphql import (
+    FieldNode,
     FragmentDefinitionNode,
     GraphQLEnumType,
     GraphQLList,
@@ -56,7 +57,12 @@ _native: ModuleType | None = None
 try:
     # Internals other than the executor base class: a release that moves one of them must
     # degrade to plain graphql-core instead of failing the import.
-    from graphql.execution.collect_fields import FieldDetailsList, collect_fields, collect_subfields
+    from graphql.execution.collect_fields import (
+        FieldDetails,
+        FieldDetailsList,
+        collect_fields,
+        collect_subfields,
+    )
     from graphql.execution.execute import assume_not_awaitable
     from graphql.execution.executor import default_field_resolver, invalid_return_type_error
     from graphql.execution.values import get_argument_values
@@ -368,13 +374,141 @@ _MAX_GLOBAL_PLANS = 4096
 # a huge operation keeps the hook (correct, slower); raise it if real operations hit it.
 _MAX_WALK_STEPS = 10_000
 
-# id(operation) -> (operation, is_static). The operation is kept alive so its id is stable.
-_static_cache: dict[int, tuple[Node, bool]] = {}
-# (id(schema), id(operation)) -> (schema, operation, has_plan), both kept alive for stable ids.
-_plan_analysis: dict[tuple[int, int, bool], tuple[GraphQLSchema, Node, bool]] = {}
-# (id(type), *ids of field nodes) -> (keepalive, plan or None).
+# The three caches below are looked up by node identity first, which is all a reused document
+# object needs, and then structurally when the nodes carry their location (a document parsed from
+# text): the source text plus the nodes' offsets, so a document parsed again from the same text
+# shares them. Nodes without a location (``no_location=True``, programmatic ASTs, nodes of
+# several sources) only have identity keys. Same text and same offsets are the same AST: the parse
+# options change only whether a text parses, never the AST it gives. A document edited after
+# parsing while keeping its ``loc`` is not told apart from the original (docs/usage/limitations.md).
+# An entry is stored under the keys of the document that built it, and that document is kept alive
+# so that its ids stay stable; a document found structurally is not stored again.
+# id(operation) or (body, start, end) -> (operation, is_static).
+_static_cache: dict[Any, tuple[Node, bool]] = {}
+# (id(schema), id(operation) or (body, start, end), native resolvers) -> (schema, operation,
+# has_plan).
+_plan_analysis: dict[tuple[Any, ...], tuple[GraphQLSchema, Node, bool]] = {}
+# (id(type), native resolvers, *ids of field nodes) or (id(type), native resolvers, body,
+# *offsets) -> (keepalive, plan or None). The keepalive holds the nodes the plan was built from.
 # ponytail: cleared wholesale past _MAX_GLOBAL_PLANS entries, use an LRU if documents churn.
-_global_plans: dict[tuple[int, ...], tuple[tuple[object, ...], Any]] = {}
+_global_plans: dict[tuple[Any, ...], tuple[tuple[object, ...], Any]] = {}
+
+
+def _structural_key(nodes: tuple[Node, ...]) -> tuple[Any, ...] | None:
+    """Key field nodes by the text they were parsed from and their offsets in it.
+
+    Args:
+        nodes: The field nodes of one field site.
+
+    Returns:
+        ``(source body, (start, end), ...)``, or None when a node has no location or the nodes
+        come from different sources, so that only node identity can tell them apart.
+    """
+    first = nodes[0].loc
+    if first is None:
+        return None
+    source = first.source
+    offsets = []
+    for node in nodes:
+        loc = node.loc
+        if loc is None or loc.source is not source:
+            return None
+        offsets.append((loc.start, loc.end))
+    return (source.body, *offsets)
+
+
+def _document_key(
+    operation: Node, fragments: Mapping[str, FragmentDefinitionNode]
+) -> tuple[str, int, int] | None:
+    """Key an operation by the text of its document and its offsets in it.
+
+    Args:
+        operation: The operation being executed.
+        fragments: The fragment definitions of its document.
+
+    Returns:
+        ``(source body, start, end)``, or None when the operation or a fragment has no location
+        or they come from different sources (``concat_ast``).
+    """
+    loc = operation.loc
+    if loc is None:
+        return None
+    for fragment in fragments.values():
+        other = fragment.loc
+        if other is None or other.source is not loc.source:
+            return None
+    return (loc.source.body, loc.start, loc.end)
+
+
+class _Rebinder:
+    """Translate the field nodes a shared plan was built from into the executed document's.
+
+    A plan found through a structural key may have been built from another document object with
+    the same text. Its field-details lists hold that document's nodes, which must never reach
+    graphql-core (``info.field_nodes``, error nodes): the walk asks ``translate`` for the
+    counterpart in the document being executed, found by offsets. The index of the document is
+    built on first need and every translation is kept for the execution.
+    """
+
+    __slots__ = ("_fragments", "_index", "_memo", "_operation")
+
+    def __init__(self, operation: Node, fragments: Mapping[str, FragmentDefinitionNode]) -> None:
+        """Remember the document to index.
+
+        Args:
+            operation: The operation being executed.
+            fragments: The fragment definitions of its document.
+        """
+        self._operation = operation
+        self._fragments = fragments
+        self._index: dict[tuple[int, int], FieldNode] | None = None
+        self._memo: dict[int, tuple[FieldDetailsList, tuple[FieldNode, ...]]] = {}
+
+    def _build_index(self) -> dict[tuple[int, int], FieldNode]:
+        """Map the offsets of every field node of the operation and its fragments to the node."""
+        index: dict[tuple[int, int], FieldNode] = {}
+        stack: list[Node] = [self._operation, *self._fragments.values()]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, FieldNode) and node.loc is not None:
+                index[(node.loc.start, node.loc.end)] = node
+            for key in node.keys:
+                value = getattr(node, key, None)
+                if isinstance(value, Node):
+                    stack.append(value)
+                elif isinstance(value, (list, tuple)):
+                    stack.extend(v for v in value if isinstance(v, Node))
+        return index
+
+    def translate(self, old: FieldDetailsList) -> tuple[FieldDetailsList, tuple[FieldNode, ...]]:
+        """Return the field-details list and nodes of a field in the executed document.
+
+        Args:
+            old: A field-details list of the plan (plain fields: no defer usage, no fragment
+                variables, or the plan would not exist).
+
+        Returns:
+            The list of the same field in the executed document, and its field nodes.
+
+        Raises:
+            RuntimeError: If the document has no field at the offsets, which means it was edited
+                after parsing.
+        """
+        hit = self._memo.get(id(old))
+        if hit is not None:
+            return hit
+        index = self._index
+        if index is None:
+            index = self._index = self._build_index()
+        try:
+            fdl = [FieldDetails(index[(d.node.loc.start, d.node.loc.end)], None, None) for d in old]  # type: ignore[union-attr]
+        except KeyError:
+            raise RuntimeError(
+                "graphql_core_speedups: a cached plan has a field the executed document lacks "
+                "(was the document edited after it was parsed?)"
+            ) from None
+        hit = self._memo[id(old)] = (fdl, tuple(d.node for d in fdl))
+        return hit
 
 
 def _is_static(node: Node, ignore_own_directives: bool = False) -> bool:
@@ -406,7 +540,7 @@ def _is_static(node: Node, ignore_own_directives: bool = False) -> bool:
 
 
 def _document_is_static(operation: Node, fragments: Mapping[str, FragmentDefinitionNode]) -> bool:
-    """Check, once per operation node, that its operation and fragments are static.
+    """Check, once per operation (and once per text and offsets), that it is static.
 
     Args:
         operation: The operation being executed.
@@ -418,13 +552,20 @@ def _document_is_static(operation: Node, fragments: Mapping[str, FragmentDefinit
     cached = _static_cache.get(id(operation))
     if cached is not None:
         return cached[1]
+    key = _document_key(operation, fragments)
+    if key is not None:
+        cached = _static_cache.get(key)
+        if cached is not None:
+            return cached[1]
     if len(_static_cache) >= _MAX_GLOBAL_PLANS:
         _static_cache.clear()  # ponytail: same wholesale bound as _global_plans
     # graphql-core reads operation directives only for error propagation, never for collection.
     result = _is_static(operation, ignore_own_directives=True) and all(
         _is_static(f) for f in fragments.values()
     )
-    _static_cache[id(operation)] = (operation, result)
+    _static_cache[id(operation)] = entry = (operation, result)
+    if key is not None:
+        _static_cache[key] = entry
     return result
 
 
@@ -559,7 +700,8 @@ class FastExecutor(IncrementalExecutor):
         """
         super().__init__(*args, **kwargs)
         # Shared with sub-executors, which are shallow copies.
-        self._plans: dict[tuple[int, int], tuple[FieldDetailsList, Any]] = {}
+        self._plans: dict[tuple[int, int], tuple[FieldDetailsList, Any, Any]] = {}
+        self._rebinder: _Rebinder | None = None
         # The graphql-core internals the classification needs exist only with the native path.
         self._aw = _awaitable_mode(self.is_awaitable) if _native is not None else _UNSUPPORTED
         self._fast = (
@@ -581,7 +723,8 @@ class FastExecutor(IncrementalExecutor):
     def _has_plan(self) -> bool:
         """Tell whether any field site of the operation can have a native plan.
 
-        Walks the operation once per ``(schema, operation)``: root fields through
+        Walks the operation once per ``(schema, operation)`` (per text and offsets for a document
+        with locations, so a freshly parsed one is not walked again): root fields through
         ``collect_fields``, sub-fields through the module-level ``collect_subfields`` (not
         the executor's memo, which keeps the field lists alive). A site counts when the
         field's own type or any candidate object type (every possible type of an abstract
@@ -595,6 +738,13 @@ class FastExecutor(IncrementalExecutor):
         cached = _plan_analysis.get(key)
         if cached is not None:
             return cached[2]
+        document = _document_key(self.operation, self.fragment_definitions)
+        shared_key = (
+            None if document is None else (id(self.schema), document, self._native_resolvers)
+        )
+        cached = None if shared_key is None else _plan_analysis.get(shared_key)
+        if cached is not None:
+            return cached[2]
         try:
             found = self._walk_for_plan()
         except RecursionError:
@@ -604,7 +754,9 @@ class FastExecutor(IncrementalExecutor):
             found = True  # too deeply nested: let graphql-core report it, keep the hook
         if len(_plan_analysis) >= _MAX_GLOBAL_PLANS:
             _plan_analysis.clear()  # ponytail: same wholesale bound as _global_plans
-        _plan_analysis[key] = (self.schema, self.operation, found)
+        _plan_analysis[key] = entry = (self.schema, self.operation, found)
+        if shared_key is not None:
+            _plan_analysis[shared_key] = entry
         return found
 
     def _walk_for_plan(self) -> bool:
@@ -688,11 +840,13 @@ class FastExecutor(IncrementalExecutor):
         """
         if position_context is None and self._fast:
             entry = self._plans.get((id(return_type), id(field_details_list)))
-            plan = (
-                entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
-            )
+            if entry is None:
+                entry = self._plan_for(return_type, field_details_list)
+            plan = entry[1]
             if plan is not None:
-                completed = plan.complete(result, self, info, path, field_details_list, self._aw)
+                completed = plan.complete(
+                    result, self, info, path, field_details_list, self._aw, entry[2]
+                )
                 if completed is not ABORT:
                     return completed  # type: ignore[no-any-return]
         return _complete_object_value(
@@ -725,34 +879,56 @@ class FastExecutor(IncrementalExecutor):
         """
         if position_context is None and self._fast:
             entry = self._plans.get((id(return_type), id(field_details_list)))
-            plan = (
-                entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
-            )
+            if entry is None:
+                entry = self._plan_for(return_type, field_details_list)
+            plan = entry[1]
             if plan is not None:
-                completed = plan.complete(result, self, info, path, field_details_list, self._aw)
+                completed = plan.complete(
+                    result, self, info, path, field_details_list, self._aw, entry[2]
+                )
                 if completed is not ABORT:
                     return completed  # type: ignore[no-any-return]
         return _complete_list_value(
             self, return_type, field_details_list, info, path, result, position_context
         )
 
-    def _plan_for(self, return_type: GraphQLOutputType, fdl: FieldDetailsList) -> Any:
-        """Return the native plan for a field, or None, through the two-level cache."""
+    def _plan_for(
+        self, return_type: GraphQLOutputType, fdl: FieldDetailsList
+    ) -> tuple[FieldDetailsList, Any, Any]:
+        """Return the cache entry ``(fdl, plan or None, translate or None)`` of a field.
+
+        The plan comes through the two-level cache. ``translate`` is None when the plan was
+        built from the nodes being executed and the ``_Rebinder`` method that swaps in the
+        current document's nodes when it was built from another document with the same text.
+        """
         key = (id(return_type), id(fdl))
         entry = self._plans.get(key)
         if entry is not None:
-            return entry[1]
+            return entry
         nodes = tuple(d.node for d in fdl)
         gkey = (id(return_type), self._native_resolvers, *map(id, nodes))
         shared = _global_plans.get(gkey)
+        translate = None
         if shared is None:
-            if len(_global_plans) >= _MAX_GLOBAL_PLANS:
-                _global_plans.clear()
-            shared = ((return_type, nodes), self._build_plan(return_type, fdl))
-            _global_plans[gkey] = shared
+            # Not built from these very nodes: from a document with the same text, or not at all.
+            structural = _structural_key(nodes)
+            skey = None if structural is None else (*gkey[:2], *structural)
+            shared = None if skey is None else _global_plans.get(skey)
+            if shared is not None:
+                if shared[1] is not None:
+                    if self._rebinder is None:
+                        self._rebinder = _Rebinder(self.operation, self.fragment_definitions)
+                    translate = self._rebinder.translate
+            else:
+                if len(_global_plans) >= _MAX_GLOBAL_PLANS:
+                    _global_plans.clear()
+                shared = ((return_type, nodes), self._build_plan(return_type, fdl))
+                _global_plans[gkey] = shared
+                if skey is not None:
+                    _global_plans[skey] = shared
         # Keeping fdl alive stops its id from being reused during this execution.
-        self._plans[key] = (fdl, shared[1])
-        return shared[1]
+        entry = self._plans[key] = (fdl, shared[1], translate)
+        return entry
 
     def _build_plan(self, return_type: GraphQLOutputType, fdl: FieldDetailsList) -> Any:
         """Compile a plan, or return None when the subtree is not eligible."""
@@ -802,8 +978,9 @@ class FastExecutor(IncrementalExecutor):
         ``("call", resolver, args)`` with ``args`` None (no arguments), True (coerced on every
         call) or a list (the cell of arguments that cannot change, see ``_args_are_static``). A
         field whose type has no native completion (an interface or a union) becomes a
-        ``("delegate",)`` node: the walk hands it to ``execute_field``, and so does every
-        field of an executor class with ``_native_resolvers`` False. A resolver marked
+        ``("delegate",)`` node: the walk hands it to
+        ``execute_field``, and so does every field of an executor class with
+        ``_native_resolvers`` False. A resolver marked
         ``__graphql_speedups__ = ("attr", name, mode)`` (see ``_read_marker``) is read natively
         and never called. The object type's ``is_type_of`` is snapshotted here, like ``resolve``:
         it is called at the top of the object's walk, and replacing it on a schema that already
@@ -856,8 +1033,8 @@ class FastExecutor(IncrementalExecutor):
                 if sub is not None:
                     args: list[Any] | bool | None = None
                     if has_args:
-                        static = _args_are_static(field_def, group[0].node)
-                        args = [] if static else True  # a list is the cell of the cached dict
+                        # A list is the cell of the cached dict.
+                        args = [] if _args_are_static(field_def, group[0].node) else True
                     read = ("call", field_def.resolve, args)
             if sub is None:
                 sub = _DELEGATE

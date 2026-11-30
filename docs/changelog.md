@@ -21,6 +21,18 @@ Set in `Cargo.toml`.
   completed by graphql-core.
 - **Operations made only of custom resolvers keep the hook.** Introspection, whose fields all have
   resolvers, now runs in the native walk instead of falling back.
+- **Plans are reused across freshly parsed documents.** Web frameworks parse the query on every request, and
+  every cache was keyed by node identity, so a fresh document rebuilt its static walk, has-plan analysis and
+  plans: about 200 µs per request, which made small queries run at 0.7 to 0.9× with `FastExecutor`. The three
+  caches are now keyed by the source text and the nodes' offsets (`loc`) when the document has locations;
+  documents without (`no_location=True`, AST built in code) keep identity keys. A plan built from another
+  document object never exposes that document's nodes: the walk translates the field nodes it hands to
+  graphql-core (`build_resolve_info`, `execute_field`, `handle_field_error`, `complete_value`, the awaitable
+  helpers, `invalid_return_type_error`) to the executed document's, found by offsets in a lazily built index,
+  so `info.field_nodes[0] is` the current document's node and error `nodes` and `locations` are the current
+  document's. Reusing one document object pays nothing for this. `bench/run.py` and `bench/compare.py` gain
+  `small-fresh` and `large-fresh`, which parse on every call. An AST edited after parsing while keeping its
+  `loc` is not told apart from the original; see [Limitations](usage/limitations.md).
 - A private class attribute `FastExecutor._native_resolvers` (False reproduces 0.2.0's delegation) exists for
   same-process benchmarks; it is not API.
 

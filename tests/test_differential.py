@@ -110,7 +110,25 @@ QUERIES = (large_response.QUERY, small_query.QUERY, ALIASED, WITH_ARGS)
 ARGS_DOC = QUERIES.index(WITH_ARGS)
 DOCS = [parse(q) for q in QUERIES]
 # The same operations with error propagation disabled (graphql-core reads the flag only there).
-DOCS_NO_PROPAGATION = [parse("query @experimental_disableErrorPropagation " + q) for q in QUERIES]
+NO_PROPAGATION_QUERIES = tuple("query @experimental_disableErrorPropagation " + q for q in QUERIES)
+DOCS_NO_PROPAGATION = [parse(q) for q in NO_PROPAGATION_QUERIES]
+
+
+def fresh_document(doc_index: int, propagate: bool) -> DocumentNode:
+    """Parse a query text again, as a web framework does for every request.
+
+    Plans built from the module's documents (or from an earlier fresh parse) are shared with
+    the new document object through the structural cache keys, so a run with it checks that
+    nothing of the old document leaks into the result, errors and their locations included.
+
+    Args:
+        doc_index: Index of the query in ``QUERIES``.
+        propagate: Whether to take the text with error propagation enabled.
+
+    Returns:
+        A new document with the text of ``DOCS[doc_index]`` (or its no-propagation twin).
+    """
+    return parse((QUERIES if propagate else NO_PROPAGATION_QUERIES)[doc_index])
 
 
 def sdl_for(flags: tuple[bool, ...], custom: bool = False) -> str:
@@ -854,6 +872,7 @@ def test_fast_matches_plain(
     before = native_probe.snapshot()
     fast, fast_log = _run(schema, document, root, fast=True)
     after = native_probe.snapshot()
+    again, again_log = _run(schema, fresh_document(doc_index, propagate), root, fast=True)
     done = after["native_completions"] - before["native_completions"]
     aborted = after["aborts"] - before["aborts"]
     event("fallback-only" if not done else "native-partial" if aborted else "native-complete")
@@ -880,6 +899,10 @@ def test_fast_matches_plain(
     assert fast == plain
     assert json.dumps(fast) == json.dumps(plain)
     assert fast_log == plain_log
+    # The same text parsed again shares the plans and must give the same everything.
+    assert again == plain
+    assert json.dumps(again) == json.dumps(plain)
+    assert again_log == plain_log
 
 
 def _marked_hook(value: Any) -> bool:
@@ -1014,6 +1037,8 @@ def test_fast_matches_plain_async(
     before = native_probe.snapshot()
     fast, fast_log = asyncio.run(_run_async(schema, document, root, True, hook))
     after = native_probe.snapshot()
+    fresh = fresh_document(doc_index, propagate)
+    again, again_log = asyncio.run(_run_async(schema, fresh, root, True, hook))
     done = after["native_completions"] - before["native_completions"]
     event("fallback-only" if not done else "native")
     if done and resolvers and mode != "sync":
@@ -1033,3 +1058,6 @@ def test_fast_matches_plain_async(
     assert fast == plain
     assert json.dumps(fast) == json.dumps(plain)
     assert fast_log == plain_log
+    assert again == plain
+    assert json.dumps(again) == json.dumps(plain)
+    assert again_log == plain_log

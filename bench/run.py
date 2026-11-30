@@ -13,6 +13,8 @@ from bench._harness import Case, environment, measure
 BUILDERS: dict[str, Callable[[], Case]] = {
     "large": large_response.build,
     "small": small_query.build,
+    "small-fresh": small_query.build_fresh,
+    "large-fresh": large_response.build_fresh,
     "introspection": introspection.build,
     "mixed": mixed.build,
     "mixed-marked": mixed.build_marked,

@@ -33,6 +33,21 @@ least one selected field is readable or callable natively. See [How it works](ho
 A schema must not be mutated once it has been executed with `FastExecutor`: the native plans snapshot each
 field's `resolve`, its marker and the type's `is_type_of`.
 
+## Plans are shared by documents with the same text
+
+Web frameworks parse the query again on every request. The plan caches are therefore keyed by the text a
+document was parsed from and the offsets of its nodes (`node.loc`), together with the schema type, so a
+freshly parsed document of a query seen before builds no plan. A plan found this way was built from another
+document object, so the walk hands graphql-core only the current document's nodes: `info.field_nodes`, error
+`nodes` and locations are the ones of the document being executed.
+
+Documents without locations (`parse(..., no_location=True)`, an AST built in code) are keyed by node identity,
+as before, and gain nothing. An AST **edited after parsing while its nodes keep their `loc`** (for example a
+`graphql.visit` transform that adds, removes or replaces selections) is not told apart from the original with
+the same text. Strip the locations (`no_location=True`, or copy the nodes with `loc=None`) for such documents.
+A plan whose fields are missing from the executed document raises a `RuntimeError` instead of exposing the
+old document's nodes.
+
 ## Compatibility
 
 - Requires graphql-core `>=3.3.1,<3.4`, and is tested with **3.3.1** and **3.3.2**. On any other release

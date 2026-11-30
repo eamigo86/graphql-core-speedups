@@ -3190,3 +3190,327 @@ def test_per_request_executor_classes_are_not_kept_alive() -> None:
         del per_request
     gc.collect()
     assert [ref for ref in refs if ref() is not None] == []
+
+
+# --- plans shared across freshly parsed documents (0.3.0) -----------------------------------
+
+
+def count_plan_builds(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Count the native plans ``FastExecutor`` compiles.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        A one-element list holding the running count.
+    """
+    builds = [0]
+    real = FastExecutor._build_plan
+
+    def spy(self: FastExecutor, *args: Any) -> Any:
+        """Count and compile."""
+        builds[0] += 1
+        return real(self, *args)
+
+    monkeypatch.setattr(FastExecutor, "_build_plan", spy)
+    return builds
+
+
+def node_ids(root: graphql.Node) -> set[int]:
+    """Collect the identities of every AST node below ``root``.
+
+    Args:
+        root: The document (or any node).
+
+    Returns:
+        ``id()`` of ``root`` and of each node below it.
+    """
+    found: set[int] = set()
+    stack: list[Any] = [root]
+    while stack:
+        node = stack.pop()
+        found.add(id(node))
+        for key in node.keys:
+            value = getattr(node, key, None)
+            if isinstance(value, graphql.Node):
+                stack.append(value)
+            elif isinstance(value, (list, tuple)):
+                stack.extend(v for v in value if isinstance(v, graphql.Node))
+    return found
+
+
+def find_field(document: DocumentNode, *names: str) -> Any:
+    """Find the field node reached by following ``names`` from the first operation.
+
+    Args:
+        document: The parsed document.
+        *names: Field names, outermost first.
+
+    Returns:
+        The field node of the last name.
+    """
+    selections: Any = document.definitions[0].selection_set.selections  # type: ignore[attr-defined]
+    node: Any = None
+    for name in names:
+        node = next(s for s in selections if s.name.value == name)
+        selections = node.selection_set.selections if node.selection_set else ()
+    return node
+
+
+def test_a_fresh_document_reuses_the_plans_of_an_earlier_one(
+    monkeypatch: pytest.MonkeyPatch, probe: Callable[[], dict[str, int]]
+) -> None:
+    """Parsing the same text again builds no plan and still completes natively."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "t", "Item.kid": lambda s, i: {"n": 1}})
+    query = '{ items { id tag(prefix: "p") kid { n } } item { id nn } }'
+    plain = graphql.execute_sync(schema, parse(query), ROOT_ITEMS)
+    builds = count_plan_builds(monkeypatch)
+    built: list[int] = []
+    completions: list[int] = []
+    for _ in range(3):
+        builds_before, completed_before = builds[0], probe()["native_completions"]
+        result = graphql.execute_sync(schema, parse(query), ROOT_ITEMS, executor_class=FastExecutor)
+        assert result.formatted == plain.formatted
+        built.append(builds[0] - builds_before)
+        completions.append(probe()["native_completions"] - completed_before)
+    assert built[0] > 0
+    assert built[1:] == [0, 0]
+    assert completions[0] > 0
+    assert completions[1:] == completions[:1] * 2
+
+
+def test_the_same_document_never_translates_nodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Re-executing one document object pays nothing for rebinding; a fresh one does, lazily."""
+    translated = [0]
+    real = executor_module._Rebinder.translate
+
+    def spy(self: Any, *args: Any) -> Any:
+        """Count and translate."""
+        translated[0] += 1
+        return real(self, *args)
+
+    monkeypatch.setattr(executor_module._Rebinder, "translate", spy)
+    schema = res_schema({"Item.tag": lambda s, i, **a: "t"})
+    query = '{ items { id tag(prefix: "p") } }'
+    document = parse(query)
+    for _ in range(3):
+        graphql.execute_sync(schema, document, ROOT_ITEMS, executor_class=FastExecutor)
+    assert translated[0] == 0
+    graphql.execute_sync(schema, parse(query), ROOT_ITEMS, executor_class=FastExecutor)
+    assert translated[0] > 0
+
+
+def test_info_field_nodes_are_the_nodes_of_the_current_document() -> None:
+    """On a reused plan ``info.field_nodes[0] is`` the node of the document being executed."""
+    seen: list[Any] = []
+
+    def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the first field node of the info."""
+        seen.append(info.field_nodes[0])
+        return "t"
+
+    schema = res_schema({"Item.tag": tag})
+    query = '{ items { id tag(prefix: "p") } item { tag } }'
+    documents = [parse(query) for _ in range(3)]
+    for document in documents:
+        graphql.execute_sync(schema, document, ROOT_ITEMS, executor_class=FastExecutor)
+    per_document = 3  # two items, then the single item
+    assert len(seen) == per_document * 3
+    for k, document in enumerate(documents):
+        expected = [find_field(document, "items", "tag")] * 2 + [
+            find_field(document, "item", "tag")
+        ]
+        got = seen[per_document * k : per_document * (k + 1)]
+        assert all(a is b for a, b in zip(got, expected, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("selection", "root"),
+    [
+        ("tag", {"tag": "x"}),
+        ("nn", {"nn": None}),
+        ("id", {"id": "not an int"}),
+        ('need(n: "x")', {}),
+        ("kid { n }", {"kid": {"n": "bad"}}),
+    ],
+    ids=["resolver-raises", "non-null-null", "bad-leaf", "bad-argument", "bad-leaf-below"],
+)
+def test_errors_of_a_reused_plan_point_at_the_current_document(
+    selection: str, root: dict[str, Any]
+) -> None:
+    """Error nodes and locations come from the executed document, not the plan's first one."""
+
+    def boom(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Raise."""
+        raise ValueError("boom")
+
+    schema = res_schema({"Item.tag": boom, "Item.need": lambda s, i, n: "x"})
+    query = "{ items { id " + selection + " } }"
+    items = {"items": [root, root]}
+    first = parse(query)
+    graphql.execute_sync(schema, first, items, executor_class=FastExecutor)
+    second = parse("\n  " + query)  # other offsets: another plan, not a reused one
+    third = parse(query)
+    plain = graphql.execute_sync(schema, third, items)
+    result = graphql.execute_sync(schema, third, items, executor_class=FastExecutor)
+    assert errors_of(result) == errors_of(plain)
+    assert result.errors
+    own, others = node_ids(third), node_ids(first) | node_ids(second)
+    for error in result.errors:
+        assert error.nodes
+        assert all(id(n) in own and id(n) not in others for n in error.nodes)
+
+
+ABSTRACT_SDL = """
+interface Animal { name: String }
+type Dog implements Animal { name: String }
+type Holder { tag: String pet: Animal pets: [Animal] id: Int }
+type Query { holder: Holder }
+"""
+
+
+def abstract_schema(pet: Callable[..., Any]) -> GraphQLSchema:
+    """Build a schema whose ``Holder.pet`` has an abstract type and a custom resolver.
+
+    Args:
+        pet: The resolver of ``Holder.pet`` and ``Holder.pets``.
+
+    Returns:
+        The schema.
+    """
+    schema = build_schema(ABSTRACT_SDL)
+    holder = schema.get_type("Holder")
+    assert isinstance(holder, graphql.GraphQLObjectType)
+    holder.fields["pet"].resolve = pet
+    holder.fields["pets"].resolve = pet
+    animal = schema.get_type("Animal")
+    assert isinstance(animal, graphql.GraphQLInterfaceType)
+    animal.resolve_type = lambda value, info, abstract: "Dog"
+    return schema
+
+
+def test_execute_field_delegation_on_a_reused_plan_sees_the_current_nodes() -> None:
+    """A delegated abstract field gets the current document's nodes, its errors too."""
+    seen: list[Any] = []
+
+    def pet(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Record the field node, then fail for ``pets``."""
+        seen.append(info.field_nodes[0])
+        if info.field_name == "pets":
+            raise ValueError("no pets")
+        return {"name": "rex"}
+
+    schema = abstract_schema(pet)
+    query = "{ holder { id tag pet { name } pets { name } } }"
+    root = {"holder": {"id": 1, "tag": "t"}}
+    graphql.execute_sync(schema, parse(query), root, executor_class=FastExecutor)
+    seen.clear()
+    document = parse(query)
+    result = run(schema, document, root)
+    assert len(seen) == 4  # the plain run and the fast run call both fields
+    fast_nodes = seen[len(seen) // 2 :]
+    assert fast_nodes[0] is find_field(document, "holder", "pet")
+    assert fast_nodes[1] is find_field(document, "holder", "pets")
+    assert result.errors
+    own = node_ids(document)
+    assert all(id(n) in own for e in result.errors for n in e.nodes or ())
+
+
+def test_async_awaitables_on_a_reused_plan_see_the_current_nodes() -> None:
+    """Awaitable results and failures complete with the current document's nodes."""
+    seen: list[Any] = []
+
+    async def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the node, then fail for the second item."""
+        seen.append(info.field_nodes[0])
+        await asyncio.sleep(0)
+        if source.get("id") == 2:
+            raise ValueError("async failure")
+        return "t"
+
+    async def kid(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Return a bad leaf below so the completion fails after the await."""
+        await asyncio.sleep(0)
+        return {"n": "bad"}
+
+    schema = res_schema({"Item.tag": tag, "Item.kid": kid})
+    query = '{ items { id tag(prefix: "p") kid { n } } }'
+    items = {"items": [{"id": 1}, {"id": 2}]}
+
+    async def execute(document: DocumentNode, cls: type[IncrementalExecutor]) -> ExecutionResult:
+        """Execute, awaiting the result."""
+        result = graphql.execute(schema, document, items, executor_class=cls)
+        assert inspect.isawaitable(result)
+        return await result
+
+    async def scenario() -> tuple[ExecutionResult, ExecutionResult, DocumentNode]:
+        """Warm the plan with one document, then run the next one plainly and fast."""
+        await execute(parse(query), FastExecutor)
+        document = parse(query)
+        plain = await execute(document, IncrementalExecutor)
+        seen.clear()
+        return plain, await execute(document, FastExecutor), document
+
+    plain, fast, document = asyncio.run(scenario())
+    assert fast.formatted == plain.formatted
+    assert errors_of(fast) == errors_of(plain)
+    expected = find_field(document, "items", "tag")
+    assert len(seen) == 2
+    assert all(n is expected for n in seen)
+    own = node_ids(document)
+    assert fast.errors
+    assert all(id(n) in own for e in fast.errors for n in e.nodes or ())
+
+
+def test_same_text_other_operation_name_other_schema() -> None:
+    """The structural keys tell operations of one text and schemas of one text apart."""
+    text = "query A { items { id tag } } query B { item { id nn tag } }"
+    for names in (("A", "B", "A"), ("B", "A", "B")):
+        schema = res_schema({"Item.tag": lambda s, i, **a: "t"})
+        for name in names:
+            run(schema, parse(text), ROOT_ITEMS, operation_name=name)
+
+    results = []
+    for k in range(3):
+        schema = res_schema({"Item.tag": lambda s, i, k=k, **a: f"schema{k}"})
+        results.append(run(schema, parse("{ items { id tag } }"), ROOT_ITEMS).data)
+    assert [r["items"][0]["tag"] for r in results if r] == ["schema0", "schema1", "schema2"]
+
+
+def test_documents_without_locations_are_still_correct() -> None:
+    """``no_location=True`` documents keep their identity keys and the same results."""
+    seen: list[Any] = []
+
+    def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the field node."""
+        seen.append(info.field_nodes[0])
+        return "t"
+
+    schema = res_schema({"Item.tag": tag})
+    query = '{ items { id tag(prefix: "p") } }'
+    documents = [parse(query, no_location=True) for _ in range(3)]
+    for document in documents:
+        run(schema, document, ROOT_ITEMS)
+    expected = [find_field(d, "items", "tag") for d in documents]
+    # per document: the plain and the fast run, two items each
+    for k in range(3):
+        assert all(n is expected[k] for n in seen[4 * k : 4 * k + 4])
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "{ items { id @include(if: true) tag } }",
+        "{ items { ...F(n: 3) } } fragment F($n: Int = 1) on Item { tag(n: $n) id }",
+    ],
+    ids=["directive", "fragment-variables"],
+)
+def test_directives_and_fragment_variables_are_never_native(
+    query: str, probe: Callable[[], dict[str, int]]
+) -> None:
+    """A fresh document with directives or fragment variables stays in graphql-core."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "t"})
+    for _ in range(2):
+        document = parse(query, experimental_fragment_arguments=True)
+        run(schema, document, ROOT_ITEMS)
+    assert probe()["native_completions"] == 0

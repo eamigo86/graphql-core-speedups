@@ -46,6 +46,24 @@ does it:
 Field order, error paths and null propagation are graphql-core's, and no attribute is read twice. The info
 of a plain field is still built only when something needs it.
 
+## Plan caches and freshly parsed documents
+
+A plan is compiled once and kept in a module-level cache, together with two smaller ones: whether the
+operation is static (no directives, no fragment variables) and whether it has a plan anywhere. Web
+frameworks parse the query on every request, so the caches are keyed by the **text** the document was
+parsed from and the offsets of its nodes (plus the schema type and the resolver mode), not by node identity.
+A document parsed again from the same text builds nothing: it finds the plans of the first one.
+
+Those plans hold the first document's AST nodes, which must never reach graphql-core. When a plan found
+by text was built from another document object, the walk is given a translator, decided once where the plan
+is found. Wherever it passes a field's nodes to Python (the resolve info, `execute_field`, the error
+boundary, the awaitable helpers, `invalid_return_type_error`) it asks the translator for the same field in
+the document being executed, found by offsets in an index built on first need and kept for the execution.
+So `info.field_nodes[0]` is the current document's node, as in graphql-core, and so are the `nodes` and
+`locations` of an error. A plan used by the document it was built from has no translator and pays nothing.
+Documents without locations (`no_location=True`, AST built in code) keep identity keys. See
+[Limitations](limitations.md#plans-are-shared-by-documents-with-the-same-text).
+
 ## Delegated fields
 
 Only a field whose type has no native completion, an interface or a union, is handed to graphql-core's own

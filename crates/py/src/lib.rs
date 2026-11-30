@@ -70,10 +70,18 @@ impl Plan {
     /// hook when it never reports exact builtins as awaitable. It is passed per call so that
     /// plans stay executor-independent.
     ///
+    /// `translate` is None when the plan was built from the document being executed. Otherwise it
+    /// is a callable taking a field-details list the plan holds and returning
+    /// `(field-details list, field nodes)` of the same field in the document being executed: the
+    /// walk hands Python only the nodes of that document, never the ones it was built from.
+    ///
     /// Returns the response value, an awaitable of it when an object or list below has pending
     /// slots (like graphql-core's `execute_fields`), raises what graphql-core would propagate,
     /// or returns the abort sentinel when the root is a list and `value` is not an exact list or
     /// tuple.
+    // The arguments are the Python-facing signature of the hot call; bundling them would add an
+    // allocation per call.
+    #[allow(clippy::too_many_arguments)]
     fn complete<'py>(
         &self,
         value: &Bound<'py, PyAny>,
@@ -82,6 +90,7 @@ impl Plan {
         path: &Bound<'py, PyAny>,
         fdl: &Bound<'py, PyAny>,
         aw: &Bound<'py, PyAny>,
+        translate: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let py = value.py();
         if matches!(self.root.kind, Kind::List(_))
@@ -89,7 +98,7 @@ impl Plan {
         {
             return Ok(self.abort.clone_ref(py));
         }
-        let mut walk = Walk::new(self, Aw::from_py(aw), executor, info, path, fdl);
+        let mut walk = Walk::new(self, Aw::from_py(aw), executor, info, path, fdl, translate);
         Ok(walk.complete(&self.root, value)?.into_inner().unbind())
     }
 }
