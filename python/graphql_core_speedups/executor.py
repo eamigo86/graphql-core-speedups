@@ -19,6 +19,7 @@ from graphql import (
     GraphQLResolveInfo,
     GraphQLSchema,
     Undefined,
+    VariableNode,
     get_named_type,
     is_abstract_type,
     is_enum_type,
@@ -27,6 +28,7 @@ from graphql import (
     is_non_null_type,
     is_object_type,
     is_scalar_type,
+    specified_scalar_types,
 )
 from graphql.execution.incremental.incremental_executor import (
     DeliveryGroupMap,
@@ -56,6 +58,7 @@ try:
     from graphql.execution.collect_fields import FieldDetailsList, collect_fields, collect_subfields
     from graphql.execution.execute import assume_not_awaitable
     from graphql.execution.executor import default_field_resolver, invalid_return_type_error
+    from graphql.execution.values import get_argument_values
     from graphql.pyutils import gather_with_cancel
     from graphql.pyutils import is_awaitable as default_is_awaitable
 except ImportError as exc:
@@ -279,6 +282,54 @@ def _settle(executor: Any, pending: list[Any], remaining: Any) -> None:
         executor.settle_in_background(pending)
 
 
+_SPECIFIED_SCALARS = frozenset(specified_scalar_types.values())
+
+
+def _args_are_static(field_def: Any, node: Any) -> bool:
+    """Tell whether a field's coerced arguments are the same on every call.
+
+    That holds when no argument of the node is a variable and every declared argument is a
+    specified scalar (``Int``, ``Float``, ``String``, ``Boolean``, ``ID``, ``NonNull`` or not):
+    its value is then an immutable ``int``, ``float``, ``str``, ``bool`` or ``None``, coercing it
+    runs no user code, and a resolver cannot change what the next call receives. Lists, input
+    objects, enums and custom scalars are coerced on every call.
+
+    Args:
+        field_def: The field definition.
+        node: The first field node of the field.
+
+    Returns:
+        True if the argument dict can be built once and reused.
+    """
+    if any(isinstance(arg.value, VariableNode) for arg in node.arguments or ()):
+        return False
+    return all(
+        (arg.type.of_type if is_non_null_type(arg.type) else arg.type) in _SPECIFIED_SCALARS
+        for arg in field_def.args.values()
+    )
+
+
+def _coerce_args(executor: Any, field_def: Any, fdl: Any) -> Any:
+    """Coerce a field's arguments as ``execute_field`` does.
+
+    Args:
+        executor: The executor, for its variable values and error-hint setting.
+        field_def: The field definition.
+        fdl: The field-details list of the field.
+
+    Returns:
+        The argument dict for the resolver call.
+    """
+    first = fdl[0]
+    return get_argument_values(
+        field_def,
+        first.node,
+        executor.variable_values,
+        first.fragment_variable_values,
+        executor.hide_suggestions,
+    )
+
+
 _GLUE = (
     _await_pending,
     _await_completed,
@@ -286,6 +337,7 @@ _GLUE = (
     GeneratorType,
     _invalid_type_error,
     _complete_after_type_of,
+    _coerce_args,
 )
 """The helpers ``Plan`` calls to build awaitables and errors."""
 
@@ -318,7 +370,7 @@ _MAX_WALK_STEPS = 10_000
 # id(operation) -> (operation, is_static). The operation is kept alive so its id is stable.
 _static_cache: dict[int, tuple[Node, bool]] = {}
 # (id(schema), id(operation)) -> (schema, operation, has_plan), both kept alive for stable ids.
-_plan_analysis: dict[tuple[int, int], tuple[GraphQLSchema, Node, bool]] = {}
+_plan_analysis: dict[tuple[int, int, bool], tuple[GraphQLSchema, Node, bool]] = {}
 # (id(type), *ids of field nodes) -> (keepalive, plan or None).
 # ponytail: cleared wholesale past _MAX_GLOBAL_PLANS entries, use an LRU if documents churn.
 _global_plans: dict[tuple[int, ...], tuple[tuple[object, ...], Any]] = {}
@@ -435,9 +487,12 @@ class FastExecutor(IncrementalExecutor):
     The native walk completes the hot path itself and calls graphql-core's own methods, with
     the value already read, for every cold path (errors, nulls in non-null slots, other
     iterables, scalars off their fast path), so results, errors, paths and null propagation
-    are those of the stock executor and nothing is read twice. An object may mix native and
-    graphql-core fields: the walk reads the plain fields itself and hands each field with a
-    custom resolver, arguments or a type it cannot complete to ``execute_field``.
+    are those of the stock executor and nothing is read twice. The walk reads the plain fields
+    itself and calls a custom resolver itself, as ``execute_field`` does: it builds the
+    resolve info with ``build_resolve_info``, coerces the arguments with graphql-core's
+    ``get_argument_values`` (once per field node when they cannot change), calls
+    ``resolver(source, info, **args)`` and completes the result in the walk. Only a field whose
+    type it cannot complete (an interface or a union) goes to ``execute_field``.
 
     Two promises make more of a framework's schema native. A resolver carrying
     ``__graphql_speedups__ = ("attr", name, mode)``, where ``mode`` is ``"dict_or_getattr_none"``
@@ -464,6 +519,10 @@ class FastExecutor(IncrementalExecutor):
     they override a hook themselves: such a subclass keeps the hook, because its override
     must not be bypassed, and the hook then checks ``_fast`` itself.
     """
+
+    # ponytail: benchmarking switch; False reproduces 0.2.0's delegation of custom resolvers to
+    # execute_field, for same-process A/B runs (bench/native_resolvers_ab.py).
+    _native_resolvers = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Build the executor and decide once whether the native path may be used.
@@ -506,7 +565,7 @@ class FastExecutor(IncrementalExecutor):
         Returns:
             True if a native plan may exist somewhere in the operation.
         """
-        key = (id(self.schema), id(self.operation))
+        key = (id(self.schema), id(self.operation), self._native_resolvers)
         cached = _plan_analysis.get(key)
         if cached is not None:
             return cached[2]
@@ -658,7 +717,7 @@ class FastExecutor(IncrementalExecutor):
         if entry is not None:
             return entry[1]
         nodes = tuple(d.node for d in fdl)
-        gkey = (id(return_type), *map(id, nodes))
+        gkey = (id(return_type), self._native_resolvers, *map(id, nodes))
         shared = _global_plans.get(gkey)
         if shared is None:
             if len(_global_plans) >= _MAX_GLOBAL_PLANS:
@@ -712,20 +771,25 @@ class FastExecutor(IncrementalExecutor):
     ) -> tuple[Any, ...] | None:
         """Describe an object selection, or None if graphql-core should complete it all.
 
-        A field graphql-core must resolve itself (an unmarked custom resolver, arguments, a type
-        with no native completion such as an interface or a union) becomes a ``("delegate",)``
-        node: the walk hands it to ``execute_field``. A resolver marked
-        ``__graphql_speedups__ = ("attr", name, mode)`` (see ``_read_marker``) is read natively.
-        The object type's ``is_type_of`` is snapshotted here, like ``resolve``: it is called at
-        the top of the object's walk, and replacing it on a schema that already has plans is not
-        seen (schemas must not be mutated once executed). The object is native
-        when at least one field is natively readable, or when no field needs delegating.
-        Defer usages and fragment variables exclude the whole object: ``execute_field`` would
-        run without the delivery context graphql-core passes for them.
+        A field with a custom resolver (or arguments) is called by the walk as
+        ``resolver(source, info, **args)`` when its return type completes natively: its read is
+        ``("call", resolver, args)`` with ``args`` None (no arguments), True (coerced on every
+        call) or a list (the cell of arguments that cannot change, see ``_args_are_static``). A
+        field whose type has no native completion (an interface or a union) becomes a
+        ``("delegate",)`` node: the walk hands it to ``execute_field``, and so does every
+        field of an executor class with ``_native_resolvers`` False. A resolver marked
+        ``__graphql_speedups__ = ("attr", name, mode)`` (see ``_read_marker``) is read natively
+        and never called. The object type's ``is_type_of`` is snapshotted here, like ``resolve``:
+        it is called at the top of the object's walk, and replacing it on a schema that already
+        has plans is not seen (schemas must not be mutated once executed). The object is native
+        when at least one field is natively readable or callable, or when no field needs
+        delegating. Defer usages and fragment variables exclude the whole object:
+        ``execute_field`` would run without the delivery context graphql-core passes for them.
 
         Each field is ``(response key, name, node, field definition, parent type, fdl, nodes,
-        read)`` where ``read`` is None for the stock read or ``(mode, attribute name)``. The
-        node is ``("object", nullable, type, fields, object type, is_type_of or None)``.
+        read)`` where ``read`` is None for the stock read, ``(mode, attribute name)`` for a
+        marked attribute read or ``("call", resolver, args)``. The node is
+        ``("object", nullable, type, fields, object type, is_type_of or None)``.
         """
         grouped, new_defer_usages, forbidden = self.collect_subfields(object_type, fdl)
         if new_defer_usages or forbidden:
@@ -744,14 +808,31 @@ class FastExecutor(IncrementalExecutor):
             field_def = self.schema.get_field(object_type, name)
             if field_def is None:
                 return None
-            sub = read = None
+            sub = None
+            read: tuple[Any, ...] | None = None
             # An explicit default_field_resolver (django-graphex compiles plain fields that
             # way) is what graphql-core runs for resolve=None too, so both are native.
+            has_args = bool(field_def.args or group[0].node.arguments)
             if not field_def.args and not any(d.node.arguments for d in group):
                 stock = field_def.resolve in (None, default_field_resolver)
                 read = None if stock else _read_marker(field_def.resolve)
                 if stock or read is not None:
                     sub = self._spec(field_def.type, group)
+            if (
+                sub is None
+                and self._native_resolvers
+                and field_def.resolve not in (None, default_field_resolver)
+                and callable(field_def.resolve)
+            ):
+                # A custom resolver is called natively; abstract or ineligible return types
+                # keep going through execute_field.
+                sub = self._spec(field_def.type, group)
+                if sub is not None:
+                    args: list[Any] | bool | None = None
+                    if has_args:
+                        static = _args_are_static(field_def, group[0].node)
+                        args = [] if static else True  # a list is the cell of the cached dict
+                    read = ("call", field_def.resolve, args)
             if sub is None:
                 sub = _DELEGATE
                 delegated += 1

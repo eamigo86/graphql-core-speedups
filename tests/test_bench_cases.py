@@ -9,6 +9,7 @@ from graphql.execution.incremental.incremental_executor import IncrementalExecut
 from graphql_core_speedups import FastExecutor
 
 from bench import mixed
+from bench.native_resolvers_ab import Delegating
 
 
 def test_mixed_case_matches_and_its_plain_subtrees_run_natively(
@@ -35,8 +36,12 @@ def test_mixed_case_matches_and_its_plain_subtrees_run_natively(
     monkeypatch.setattr(IncrementalExecutor, "execute_field", spy)
     fast = case.execute(FastExecutor)
     assert fast.formatted == plain.formatted
-    # The root field and the custom ``name`` of each person and each pet; every other field,
-    # address, job, partner and school included, is completed natively.
+    # The custom ``name`` of each person and pet is called by the native walk: only the root
+    # field reaches graphql-core.
+    assert calls == [1]
+    calls[0] = 0
+    assert case.execute(Delegating).formatted == plain.formatted
+    # With delegation: the root field and the custom ``name`` of each person and each pet.
     assert calls == [1 + n * 2]
 
 

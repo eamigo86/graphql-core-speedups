@@ -57,6 +57,7 @@ impl Plan {
                 generator: glue.get_item(3)?.unbind(),
                 type_error: glue.get_item(4)?.unbind(),
                 after_type_of: glue.get_item(5)?.unbind(),
+                coerce_args: glue.get_item(6)?.unbind(),
             },
         })
     }

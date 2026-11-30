@@ -2,7 +2,7 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 /// How a built-in scalar's fast path is checked.
 #[derive(Clone, Copy)]
@@ -57,6 +57,19 @@ pub(crate) enum Read {
     /// A resolver marked `("attr", name, "getattr_strict")`: `getattr(root, name)`, so a missing
     /// attribute raises; a callable value is returned as is.
     GetattrStrict(Py<PyString>),
+    /// A custom resolver, called as `resolver(source, info, **args)` by the walk.
+    Call { resolver: Py<PyAny>, args: Args },
+}
+
+/// How the arguments of a called resolver are produced.
+pub(crate) enum Args {
+    /// The field declares none and the node passes none: the resolver gets no keywords.
+    None,
+    /// Coerced by graphql-core's `get_argument_values` on every call.
+    Coerce,
+    /// Coerced on the first call and reused: the arguments cannot change between calls. The
+    /// list is the cell that holds the dict once it exists.
+    Cached(Py<PyList>),
 }
 
 /// One node of a plan: its nullability, GraphQL type at that level and kind (`None` and
@@ -100,8 +113,9 @@ fn interned(item: &Bound<'_, PyAny>) -> PyResult<Py<PyString>> {
 
 impl Field {
     /// Parse `(key, name, node, field_def, parent_type, fdl, nodes, read)`, where `read` is
-    /// `None` or `(mode, attribute name)` with a mode of `"dict_or_getattr_none"` or
-    /// `"getattr_strict"`.
+    /// `None`, `(mode, attribute name)` with a mode of `"dict_or_getattr_none"` or
+    /// `"getattr_strict"`, or `("call", resolver, args)` with `args` being `None` (no
+    /// arguments), `True` (coerce on every call) or a list (the cell of the cached arguments).
     fn parse(spec: &Bound<'_, PyAny>) -> PyResult<Field> {
         let f = spec.cast::<PyTuple>()?;
         let parent_type = f.get_item(4)?;
@@ -110,10 +124,22 @@ impl Field {
             Read::Stock
         } else {
             let read = read.cast_into::<PyTuple>()?;
-            let name = interned(&read.get_item(1)?)?;
             match read.get_item(0)?.cast::<PyString>()?.to_str()? {
-                "dict_or_getattr_none" => Read::DictOrGetattrNone(name),
-                "getattr_strict" => Read::GetattrStrict(name),
+                "dict_or_getattr_none" => Read::DictOrGetattrNone(interned(&read.get_item(1)?)?),
+                "getattr_strict" => Read::GetattrStrict(interned(&read.get_item(1)?)?),
+                "call" => {
+                    let args = read.get_item(2)?;
+                    Read::Call {
+                        resolver: read.get_item(1)?.unbind(),
+                        args: if args.is_none() {
+                            Args::None
+                        } else if let Ok(cell) = args.cast::<PyList>() {
+                            Args::Cached(cell.clone().unbind())
+                        } else {
+                            Args::Coerce
+                        },
+                    }
+                }
                 _ => return Err(bad("read mode")),
             }
         };

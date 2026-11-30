@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple, PyType};
 
 use crate::Plan;
-use crate::spec::{Fast, Field, Kind, Leaf, Node, Object, Read};
+use crate::spec::{Args, Fast, Field, Kind, Leaf, Node, Object, Read};
 
 type Obj<'py> = Bound<'py, PyAny>;
 
@@ -30,6 +30,8 @@ pub(crate) struct Glue {
     /// `(executor, awaitable, type, fdl, path, source)`: await an asynchronous `is_type_of`,
     /// then complete the object, like the async branch of `complete_object_value`.
     pub(crate) after_type_of: Py<PyAny>,
+    /// `(executor, field_def, fdl)`: coerce a field's arguments, like `execute_field` does.
+    pub(crate) coerce_args: Py<PyAny>,
 }
 
 /// What the walk learns about the source of an object, each fact computed on first use.
@@ -482,12 +484,24 @@ impl<'a, 'py> Walk<'a, 'py> {
                 self.unwind(depth);
                 done.and_then(|done| self.slot(done))
             } else {
-                match self.field(field, source, &mut src) {
-                    Ok(done) => Ok(done),
+                // `execute_field` builds the info outside its `try`: a failure there is not a
+                // field error, it goes to the parent untouched.
+                let built = match field.read {
+                    Read::Call { .. } => self.info().map(drop),
+                    _ => Ok(()),
+                };
+                match built {
                     Err(err) => {
-                        self.unwind(depth + 1);
-                        self.boundary(&field.node, err).map(Slot::Ready)
+                        self.unwind(depth);
+                        Err(err)
                     }
+                    Ok(()) => match self.field(field, source, &mut src) {
+                        Ok(done) => Ok(done),
+                        Err(err) => {
+                            self.unwind(depth + 1);
+                            self.boundary(&field.node, err).map(Slot::Ready)
+                        }
+                    },
                 }
             };
             self.unwind(depth);
@@ -563,6 +577,32 @@ impl<'a, 'py> Walk<'a, 'py> {
                 }
             }
             Read::GetattrStrict(attr) => source.getattr(attr.bind(py))?,
+            Read::Call { resolver, args } => {
+                let info = self.info()?;
+                let resolver = resolver.bind(py);
+                match args {
+                    Args::None => resolver.call1((source, info))?,
+                    Args::Coerce => {
+                        let coerced = self.coerce_args(field)?;
+                        resolver.call((source, info), Some(&coerced))?
+                    }
+                    Args::Cached(cell) => {
+                        let cell = cell.bind(py);
+                        let coerced = match cell.get_item(0) {
+                            Ok(cached) => cached.cast_into::<PyDict>()?,
+                            Err(_) => {
+                                let coerced = self.coerce_args(field)?;
+                                // Another call may have filled the cell meanwhile: keep the first.
+                                if cell.is_empty() {
+                                    cell.append(&coerced)?;
+                                }
+                                coerced
+                            }
+                        };
+                        resolver.call((source, info), Some(&coerced))?
+                    }
+                }
+            }
         };
         if self.is_aw(&value)? {
             let info = self.info()?;
@@ -582,6 +622,17 @@ impl<'a, 'py> Walk<'a, 'py> {
         }
         let slot = self.complete(&field.node, &value)?;
         self.wrap(slot, &field.node.gql_type)
+    }
+
+    /// Coerce the arguments of `field` with graphql-core's `get_argument_values`.
+    fn coerce_args(&self, field: &Field) -> PyResult<Bound<'py, PyDict>> {
+        let py = self.py;
+        let coerced = self.glue.coerce_args.bind(py).call1((
+            self.executor,
+            field.field_def.bind(py),
+            field.fdl.bind(py),
+        ))?;
+        Ok(coerced.cast_into::<PyDict>()?)
     }
 
     /// `default_field_resolver`: `Mapping.get` for a mapping, `getattr` otherwise (None when the
