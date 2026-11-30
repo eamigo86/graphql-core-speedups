@@ -1,6 +1,6 @@
 # Integrations
 
-`FastExecutor` plugs into any library built on graphql-core 3.3.2. Each page below gives the install
+`FastExecutor` plugs into any library built on graphql-core 3.3.1 or 3.3.2 (the tested releases). Each page below gives the install
 steps and the entry point for one library, and says what you get today. Every snippet was run against
 the released package (`graphql-core-speedups` 0.1.0) and the real library; the pages state what was
 observed.
@@ -25,7 +25,7 @@ That has two consequences:
 
 | Library | Entry point | Native path today | Web frameworks |
 |---------|-------------|-------------------|----------------|
-| [graphql-core](graphql-core.md) 3.3.2 | `executor_class=FastExecutor` | **yes**, with `execute_sync` / `graphql_sync` | [Django, FastAPI, Litestar](web-frameworks.md) |
+| [graphql-core](graphql-core.md) 3.3.1, 3.3.2 | `executor_class=FastExecutor` | **yes**, with `execute_sync` / `graphql_sync` | [Django, FastAPI, Litestar](web-frameworks.md) |
 | [django-graphex](django-graphex.md) 4.4.0 | `GraphQLView.as_view(executor_class=FastExecutor)` | no | Django only |
 | [Strawberry](strawberry.md) 0.341.3 | `execution_context_class=Fast`, a `FastExecutor` combined with Strawberry's context | no | [Django, FastAPI, Litestar](web-frameworks.md) |
 | [Ariadne](ariadne.md) 1.1.1 | `graphql_sync(..., execution_context_class=FastExecutor)` | **yes**, with `graphql_sync`; no with the async `graphql()` and the ASGI `GraphQL` app | [Django, FastAPI, Litestar](web-frameworks.md) |

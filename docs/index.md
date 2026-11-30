@@ -12,7 +12,7 @@ result = execute_sync(schema, document, root_value, executor_class=FastExecutor)
 ```
 
 !!! note "Status: v0.1"
-    Synchronous execution only, pinned to graphql-core **3.3.2**. See [Limitations](usage/limitations.md)
+    Synchronous execution only, tested with graphql-core **3.3.1** and **3.3.2**. See [Limitations](usage/limitations.md)
     for what is not covered yet.
 
 ## What to expect

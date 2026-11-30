@@ -1,7 +1,7 @@
 # django-graphex
 
 [django-graphex](https://github.com/eamigo86/django-graphex) 4.4.0 builds GraphQL schemas from Django
-models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, which `graphql-core==3.3.2` satisfies).
+models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same range as `graphql-core-speedups`).
 `FastExecutor` plugs into its views and returns identical results.
 
 !!! warning "No speed-up yet"

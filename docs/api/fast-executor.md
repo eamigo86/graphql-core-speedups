@@ -8,7 +8,7 @@ The package's only public name (`__all__ = ["FastExecutor"]`).
 
 ## `class FastExecutor(IncrementalExecutor)`
 
-An `IncrementalExecutor` from graphql-core 3.3.2 that completes plain subtrees natively. Pass the class, not
+An `IncrementalExecutor` from graphql-core 3.3 that completes plain subtrees natively. Pass the class, not
 an instance, to graphql-core:
 
 ```python

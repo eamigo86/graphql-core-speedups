@@ -10,8 +10,10 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dynamic = ["version"]
-# Exact pin: the accelerator hooks graphql-core internals; see docs/v0.1/results.md.
-dependencies = ["graphql-core==3.3.2"]
+# The accelerator hooks graphql-core internals, so only releases tested in CI are trusted: the
+# package warns and falls back to plain graphql-core on any other (see docs/usage/limitations.md).
+# 3.3.0 is excluded: its plain executor and scalars differ from 3.3.1 and 3.3.2 (docs/releasing.md).
+dependencies = ["graphql-core>=3.3.1,<3.4"]
 
 [dependency-groups]
 dev = [

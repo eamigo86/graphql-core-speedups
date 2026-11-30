@@ -1,20 +1,35 @@
 #!/bin/sh
-# Run graphql-core 3.3.2's own tests/execution twice (plain, then with FastExecutor as default).
+# Run graphql-core's own tests/execution twice (plain, then with FastExecutor as default).
 # Run from the repo root.
+#
+# By default it tests the installed graphql-core against its release tag. Environment:
+#   GRAPHQL_CORE_VERSION  run against this release instead (uv overlays it on the project
+#                         environment, so the lock is untouched), e.g. 3.3.0
+#   GRAPHQL_CORE_SPEC     a full requirement to overlay instead, e.g. a git URL for main
+#   GRAPHQL_CORE_REF      the git tag or branch to clone (default: v<installed version>)
 set -eu
 
 ROOT=$(pwd)
-TAG=v3.3.2
-DIR="$ROOT/.upstream/graphql-core-$(echo "$TAG" | sed 's/^v//')"
+SPEC="${GRAPHQL_CORE_SPEC:-${GRAPHQL_CORE_VERSION:+graphql-core==$GRAPHQL_CORE_VERSION}}"
+CORE=""
+[ -z "$SPEC" ] || CORE="--with '$SPEC'"
+VERSION=$(eval "uv run --project '$ROOT' $CORE python -c 'import graphql; print(graphql.__version__)'")
+REF="${GRAPHQL_CORE_REF:-v$VERSION}"
+DIR="$ROOT/.upstream/graphql-core-$(echo "$REF" | sed 's/^v//; s,/,-,g')"
 RESULTS="$ROOT/.upstream/results"
 
 if [ ! -d "$DIR" ]; then
-  git clone --quiet --depth 1 --branch "$TAG" https://github.com/graphql-python/graphql-core "$DIR"
+  git clone --quiet --depth 1 --branch "$REF" https://github.com/graphql-python/graphql-core "$DIR"
 fi
 HEAD_COMMIT=$(git -C "$DIR" rev-parse HEAD)
-TAG_COMMIT=$(git -C "$DIR" rev-parse "$TAG^{commit}")
-[ "$HEAD_COMMIT" = "$TAG_COMMIT" ] || { echo "checkout HEAD $HEAD_COMMIT != $TAG $TAG_COMMIT" >&2; exit 1; }
-echo "graphql-core $TAG at $HEAD_COMMIT"
+if git -C "$DIR" rev-parse --verify --quiet "refs/tags/$REF" >/dev/null; then
+  TAG_COMMIT=$(git -C "$DIR" rev-parse "$REF^{commit}")
+  [ "$HEAD_COMMIT" = "$TAG_COMMIT" ] || { echo "checkout HEAD $HEAD_COMMIT != $REF $TAG_COMMIT" >&2; exit 1; }
+fi
+echo "graphql-core $VERSION, tests from $REF at $HEAD_COMMIT"
+export UPSTREAM_CHECKOUT="$DIR"
+# A non-default run must not rewrite the tracked summary of the default one.
+[ -z "$SPEC" ] || export UPSTREAM_SUMMARY="$RESULTS/summary.txt"
 
 # The checkout uses a src/ layout, so its tests import the graphql installed in our venv.
 [ -d "$DIR/src/graphql" ] && [ ! -e "$DIR/graphql" ] || { echo "checkout is not a src/ layout" >&2; exit 1; }
@@ -35,11 +50,11 @@ rm -f "$RESULTS"/*.xml "$RESULTS/native.json"
 cd "$DIR"
 run() { # name, extra pytest args...
   name=$1; shift
-  eval "uv run --project '$ROOT' $WITH pytest -q -p no:cacheprovider --rootdir '$DIR' \
+  eval "uv run --project '$ROOT' $CORE $WITH pytest -q -p no:cacheprovider --rootdir '$DIR' \
     --junitxml '$RESULTS/$name.xml' \"\$@\" tests/execution" || true
 }
-eval "uv run --project '$ROOT' $WITH python -c 'import graphql; print(\"graphql.__file__ =\", graphql.__file__)'"
+eval "uv run --project '$ROOT' $CORE $WITH python -c 'import graphql; print(\"graphql.__file__ =\", graphql.__file__)'"
 echo "== baseline"; run baseline
 echo "== fast"; PYTHONPATH="$ROOT" run fast -p tests.upstream.fast_default
 cd "$ROOT"
-uv run python -m tests.upstream.compare
+eval "uv run --project '$ROOT' $CORE python -m tests.upstream.compare"

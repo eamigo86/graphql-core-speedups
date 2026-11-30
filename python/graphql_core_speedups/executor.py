@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import warnings
 from collections.abc import Mapping
 from types import ModuleType
 from typing import Any
 
+import graphql
 from graphql import (
     FragmentDefinitionNode,
     GraphQLEnumType,
@@ -25,9 +27,6 @@ from graphql import (
     is_object_type,
     is_scalar_type,
 )
-from graphql.execution.collect_fields import FieldDetailsList, collect_fields, collect_subfields
-from graphql.execution.execute import assume_not_awaitable
-from graphql.execution.executor import default_field_resolver
 from graphql.execution.incremental.incremental_executor import (
     DeliveryGroupMap,
     IncrementalExecutor,
@@ -42,17 +41,50 @@ from graphql.type.scalars import (
     serialize_string,
 )
 
-_native: ModuleType | None
+TESTED_GRAPHQL_CORE = frozenset({"3.3.1", "3.3.2"})
+"""The graphql-core releases this accelerator is tested against in CI."""
+
+ALLOW_UNTESTED_ENV = "GRAPHQL_CORE_SPEEDUPS_ALLOW_UNTESTED"
+"""Set to ``1`` to use the native path on an untested graphql-core release."""
+
+_problem: str | None = None
+_native: ModuleType | None = None
 try:
-    from . import _native
-except ImportError as exc:  # pragma: no cover - exercised in a subprocess test
-    _native = None
+    # Internals other than the executor base class: a release that moves one of them must
+    # degrade to plain graphql-core instead of failing the import.
+    from graphql.execution.collect_fields import FieldDetailsList, collect_fields, collect_subfields
+    from graphql.execution.execute import assume_not_awaitable
+    from graphql.execution.executor import default_field_resolver
+except ImportError as exc:
+    _problem = f"graphql-core {graphql.__version__} lacks an internal it needs ({exc})"
+else:
+    if graphql.__version__ not in TESTED_GRAPHQL_CORE and os.environ.get(ALLOW_UNTESTED_ENV) != "1":
+        _problem = (
+            f"graphql-core {graphql.__version__} is untested "
+            f"(tested: {', '.join(sorted(TESTED_GRAPHQL_CORE))}; "
+            f"set {ALLOW_UNTESTED_ENV}=1 to use the native path anyway)"
+        )
+if _problem is not None:
     warnings.warn(
-        f"graphql_core_speedups native extension unavailable ({exc}); "
-        "FastExecutor behaves like IncrementalExecutor",
+        f"graphql_core_speedups: {_problem}; FastExecutor behaves like IncrementalExecutor",
         RuntimeWarning,
         stacklevel=2,
     )
+else:
+    try:
+        from . import _native
+    except ImportError as exc:  # pragma: no cover - exercised in a subprocess test
+        _native = None
+        warnings.warn(
+            f"graphql_core_speedups native extension unavailable ({exc}); "
+            "FastExecutor behaves like IncrementalExecutor",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+# graphql-core's own methods, called through these aliases instead of ``super()``.
+_complete_object_value = IncrementalExecutor.complete_object_value
+_complete_list_value = IncrementalExecutor.complete_list_value
 
 ABORT = object()
 """Returned by ``Plan.complete`` for a root list that is not an exact list or tuple."""
@@ -167,11 +199,6 @@ def _overrides_skipped(cls: type) -> bool:
             for n in _HOOKS
         )
     return _override_cache[cls]
-
-
-# graphql-core's own methods, called through these aliases instead of ``super()``.
-_complete_object_value = IncrementalExecutor.complete_object_value
-_complete_list_value = IncrementalExecutor.complete_list_value
 
 
 def _fallback_class(cls: type) -> type | None:

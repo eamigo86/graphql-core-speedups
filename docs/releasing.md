@@ -13,6 +13,26 @@
 
 `workflow_dispatch` builds and smoke-tests everything without publishing or deploying.
 
+## Supporting a new graphql-core release
+
+When graphql-core publishes a release inside the `<3.4` range (or a new minor, after widening the range):
+
+1. Run the checks against it without touching the lock. The version being tested is printed first:
+   ```bash
+   V=3.3.3
+   uv run --with graphql-core==$V python -c "import graphql; print(graphql.__version__)"
+   uv run --with graphql-core==$V pytest -q
+   GRAPHQL_CORE_VERSION=$V sh tests/upstream/run.sh
+   ```
+   `HYPOTHESIS_PROFILE=ci` runs the differential test at its CI size. The upstream script clones the
+   release tag and requires 0 differences.
+2. If everything passes, add the version to `TESTED_GRAPHQL_CORE` in
+   `python/graphql_core_speedups/executor.py` and to both `core` matrices in `.github/workflows/ci.yml`.
+3. Release as above. A release that is not in the set still installs, but warns and runs as plain graphql-core.
+
+The weekly **Compat (graphql-core main)** workflow runs the same checks against graphql-core `main` with
+`GRAPHQL_CORE_SPEEDUPS_ALLOW_UNTESTED=1`. It never blocks a pull request: read it as an early warning.
+
 ## Documentation-only changes
 
 Between releases, publish documentation changes merged into `main` with the **Docs** workflow: Actions →
