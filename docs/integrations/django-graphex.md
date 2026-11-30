@@ -21,9 +21,10 @@ models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same ran
       (1.11×) and 1.03× small in django-graphex's playground, and 1.67× only on the harness's model schema at its
       largest size (1.040× small). The ORM and the view dominate the request, and `FastExecutor` replaces only
       execution.
-    - **The gain from this library is not significant** (about 1.1× on large at best, on the playground), so
-      this page is for completeness, not a recommendation. The reason for
-      every number is in [Why each case gains, or not](../v0.3/results.md#why-each-case-gains-or-not).
+    - **The gain from this library is small:** about 1.1× on large responses (1.103× on the playground), and
+      nothing on small ones. Install it for large responses; take PR #273's scoping first, since it gains
+      more and needs no library. The reason for every number is in
+      [Why each case gains, or not](../v0.3/results.md#why-each-case-gains-or-not).
     - The steps below are safe to follow: results are identical.
 
 ## Install
