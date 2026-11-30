@@ -3,7 +3,6 @@
 ## 0.3.0 (2026-11-30)
 
 The first release since 0.1.0; it also contains the unpublished 0.2.0 and 0.1.1 entries below.
-Set in `Cargo.toml`.
 
 - **Python 3.10 and 3.11 are supported.** `requires-python` is now `>=3.10` (graphql-core 3.3.1 and 3.3.2
   both need 3.10). Each platform gets two abi3 wheels: `cp310-abi3` for 3.10 and 3.11, and `cp312-abi3`, built
