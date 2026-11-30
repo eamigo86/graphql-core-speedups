@@ -22,7 +22,8 @@ resolver hands control back to Python.
 
 - **Ranges, one machine.** The ranges span the v0.1 runs: three of the large and small cases, two of the
   others, each interleaved with plain graphql-core in the same process. All of them ran on one Apple M3 Max
-  with CPython 3.12.11. Linux x86-64 and other CPython versions have not been measured yet.
+  with CPython 3.12.11. On Linux x86-64 (three GitHub-hosted runners, CPython 3.12.16) the same cases gave
+  14.7–18.0× (large), 4.3–4.6× (small) and about 1.5× (mixed); see the results page.
 - **Not 15×.** The spike prototype once measured 15.67× on the large response. The same prototype code
   measures 13.7–13.8× in a later session, so that figure was session variance.
 - **Mixed schemas.** Custom resolvers on just two fields (`Person.name`, `Pet.name`) already bring the large
