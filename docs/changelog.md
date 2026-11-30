@@ -33,6 +33,21 @@ Set in `Cargo.toml`.
   document's. Reusing one document object pays nothing for this. `bench/run.py` and `bench/compare.py` gain
   `small-fresh` and `large-fresh`, which parse on every call. An AST edited after parsing while keeping its
   `loc` is not told apart from the original; see [Limitations](usage/limitations.md).
+  Measured on one machine (Apple M3 Max, CPython 3.12.11, graphql-core 3.3.2), `bench.compare --repeat 21`,
+  plain graphql-core against `FastExecutor`, interleaved:
+
+  | Case | Plain median | Fast median | Speed-up | Plain IQR % | Fast IQR % |
+  |------|-------------:|------------:|---------:|------------:|-----------:|
+  | small, document reused | 47.931 µs | 11.758 µs | 4.08× | 1.4 | 1.9 |
+  | small-fresh, parsed on every call | 125.076 µs | 82.274 µs | 1.52× | 2.8 | 2.8 |
+  | large, document reused | 154.408 ms | 10.006 ms | 15.43× | 1.9 | 3.3 |
+  | large-fresh, parsed on every call | 154.163 ms | 10.474 ms | 14.72× | 2.3 | 4.1 |
+
+  Before this change a freshly parsed small query measured 126.9 µs plain against 260.0 µs fast (0.49×).
+  Against the commit before it, in alternating runs of `bench.compare --repeat 21`, `small` (11.4 to 11.6 µs
+  in both builds) and the introspection fallback case (within 0.7 %) did not move, and `large` stayed
+  within the run-to-run noise (IQR 3 to 8 %). `mixed` has IQRs above 100 % on this machine, as in earlier
+  runs, and is not used.
 - **Fixed: a swapped resolver or a changed argument default is seen on called fields.** The plan snapshots
   a custom resolver and the arguments coerced once, but 0.2.0's `execute_field` read both live. For a field
   the walk calls, it now checks, once per field and root-field completion, that `field.resolve` is the
