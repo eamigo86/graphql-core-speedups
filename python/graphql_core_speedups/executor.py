@@ -390,7 +390,7 @@ _MAX_WALK_STEPS = 10_000
 _Builder = tuple[Node, Mapping[str, FragmentDefinitionNode]]
 # (id(operation), *ids of fragments) or (body, start, end) -> (operation, is_static, builder).
 _static_cache: dict[Any, tuple[Node, bool, _Builder]] = {}
-# (id(schema), native resolvers, id(operation), *ids of fragments) or (id(schema), native
+# (id(schema), native resolvers, (id(operation), *ids of fragments)) or (id(schema), native
 # resolvers, body, start, end) -> (schema, builder, has_plan).
 _plan_analysis: dict[tuple[Any, ...], tuple[GraphQLSchema, _Builder, bool]] = {}
 # (id(type), native resolvers, ids of fragments, *ids of field nodes) or (id(type), native
@@ -684,7 +684,10 @@ class FastExecutor(IncrementalExecutor):
         # The executed document, as cache entries record the document they were built from, and
         # the ids of its fragment definitions, which identity keys include.
         self._builder: _Builder = (self.operation, self.fragment_definitions)
-        self._fragment_ids = tuple(map(id, self.fragment_definitions.values()))
+        fragments = self.fragment_definitions
+        self._fragment_ids = tuple(map(id, fragments.values())) if fragments else ()
+        # The identity key of the document, built once: the operation and its fragments.
+        self._ident = (id(self.operation), *self._fragment_ids)
         # id(builder) -> (builder, rebinder or None): whether the executed document equals a
         # builder's, answered once per execution. Shared with sub-executors.
         self._reuse_memo: dict[int, tuple[_Builder, _Rebinder | None]] = {}
@@ -733,7 +736,7 @@ class FastExecutor(IncrementalExecutor):
             True if variables cannot change which fields are collected.
         """
         operation, fragments = self.operation, self.fragment_definitions
-        key = (id(operation), *self._fragment_ids)
+        key = self._ident
         cached = _static_cache.get(key)
         if cached is not None:
             return cached[1]
@@ -766,7 +769,7 @@ class FastExecutor(IncrementalExecutor):
         Returns:
             True if a native plan may exist somewhere in the operation.
         """
-        key = (id(self.schema), self._native_resolvers, id(self.operation), *self._fragment_ids)
+        key = (id(self.schema), self._native_resolvers, self._ident)
         cached = _plan_analysis.get(key)
         if cached is not None:
             return cached[2]
