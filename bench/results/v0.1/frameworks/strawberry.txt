@@ -1,0 +1,16 @@
+strawberry-graphql 0.341.3 on graphql-core 3.3.2
+plain field: Person.name.resolve = GraphQLCoreConverter.from_resolver.<locals>._get_basic_result (native-eligible: False)
+entry point: Schema.execute_sync(execution_context_class=...), query { people { name age } }
+executors built with Fast: 1
+  is_awaitable is the sync sentinel: False
+  middleware manager: 0 middleware(s)
+  field_resolver is default: True
+  abort_signal is None: True
+  document static: True
+  class keeps skipped methods: True
+  _fast: False; class after init: _FallbackFast
+execute_field calls: 7 without, 7 with FastExecutor; identical results: True
+native path: no - blocked by: is_awaitable is the sync sentinel
+gate plain: median 22.167 ms, IQR 1.7 %
+gate fast: median 21.929 ms, IQR 2.5 %
+gate: 1,000 people x 3 friends, own executor / Fast = 1.01x (target >= 0.95x): PASS

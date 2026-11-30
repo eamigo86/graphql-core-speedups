@@ -1,4 +1,8 @@
-"""Compare the baseline and fast JUnit runs and write ``docs/spike/upstream/summary.txt``."""
+"""Compare the baseline and fast JUnit runs and write ``docs/v0.1/upstream/summary.txt``.
+
+Exits with status 1 when the fast run has a failure or an error, or when any test's outcome
+differs from the baseline, so CI fails on a semantic regression.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +17,7 @@ import graphql
 
 UPSTREAM = Path(".upstream")
 CHECKOUT = UPSTREAM / "graphql-core-3.3.2"
-OUT = Path("docs/spike/upstream/summary.txt")
+OUT = Path("docs/v0.1/upstream/summary.txt")
 MAX_LINES = 15
 
 
@@ -38,11 +42,11 @@ def load(path: Path) -> dict[str, tuple[str, str]]:
     return results
 
 
-def build_summary() -> str:
+def build_summary() -> tuple[str, bool]:
     """Build the summary text.
 
     Returns:
-        The report.
+        The report, and whether the fast run fully passed with no outcome differences.
     """
     base = load(UPSTREAM / "results/baseline.xml")
     fast = load(UPSTREAM / "results/fast.xml")
@@ -84,15 +88,19 @@ def build_summary() -> str:
         f"tests with at least one native completion: "
         f"{native['tests_with_native_completion']} of {native['tests']}",
     ]
-    return "\n".join(lines) + "\n"
+    fast_counts = Counter(outcome for outcome, _ in fast.values())
+    ok = bool(fast) and not diffs and not (fast_counts["failed"] or fast_counts["errored"])
+    return "\n".join(lines) + "\n", ok
 
 
 def main() -> None:
-    """Write the summary file and print it."""
-    text = build_summary()
+    """Write the summary file, print it and exit with status 1 on any regression."""
+    text, ok = build_summary()
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(text)
     print(text, end="")
+    if not ok:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

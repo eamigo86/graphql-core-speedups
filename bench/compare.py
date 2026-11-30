@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
@@ -15,30 +16,47 @@ from bench.run import BUILDERS, _fmt
 
 _X = "\N{MULTIPLICATION SIGN}"
 
-# RFC 0001 section 5 criteria, as speed-ups (plain median / fast median).
-# target: minimum speed-up to PASS. kill_if: a speed-up below this KILLs (None: no kill line).
+
+@dataclass(frozen=True)
+class Criterion:
+    """One pass/fail rule over a benchmark case, as a speed-up (plain median / fast median)."""
+
+    case: str
+    target: float  # minimum speed-up to PASS
+    kill_if: float | None = None  # a speed-up below this KILLs (None: no kill line)
+    blocking: bool = False  # below target is FAIL rather than MISS
+
+
+# RFC 0001 section 5 criteria plus the v0.1 fallback gate.
 # small: "no regression" is fast <= plain * 1.05; kill is fast > plain * 1.10.
-CRITERIA: dict[str, tuple[float, float | None]] = {
-    "large": (3.0, 2.0),
-    "small": (1 / 1.05, 1 / 1.10),
-    "introspection": (5.0, None),
+# fallback: the introspection case only falls back; fast must be <= plain * 1.05.
+# mixed: custom resolvers on some fields; no RFC target, so "no regression" like small.
+CRITERIA: dict[str, Criterion] = {
+    "large": Criterion("large", 3.0, 2.0),
+    "small": Criterion("small", 1 / 1.05, 1 / 1.10),
+    "introspection": Criterion("introspection", 5.0),
+    "fallback": Criterion("introspection", 1 / 1.05, blocking=True),
+    "mixed": Criterion("mixed", 1 / 1.05, 1 / 1.10),
 }
 
 
-def verdict(case_name: str, speedup: float) -> str:
-    """Classify a speed-up against the RFC 0001 section 5 criteria.
+def verdict(criterion_name: str, speedup: float) -> str:
+    """Classify a speed-up against a criterion.
 
     Args:
-        case_name: One of the keys of ``CRITERIA``.
+        criterion_name: One of the keys of ``CRITERIA``.
         speedup: Plain median divided by fast median.
 
     Returns:
-        "PASS" if the target is met, "KILL" if below the kill line, otherwise "MISS".
+        "PASS" if the target is met, "FAIL" if a blocking criterion is below target, "KILL"
+        if below the kill line, otherwise "MISS".
     """
-    target, kill_if = CRITERIA[case_name]
-    if speedup >= target:
+    c = CRITERIA[criterion_name]
+    if speedup >= c.target:
         return "PASS"
-    if kill_if is not None and speedup < kill_if:
+    if c.blocking:
+        return "FAIL"
+    if c.kill_if is not None and speedup < c.kill_if:
         return "KILL"
     return "MISS"
 
@@ -60,13 +78,13 @@ def main() -> None:
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     env = environment()
-    out = args.out or Path("bench/results") / f"compare-{env['graphql_core_version']}.json"
+    out = args.out or Path("bench/results/v0.1") / f"compare-{env['graphql_core_version']}.json"
     names = [n for n in BUILDERS if n in (args.only or BUILDERS)]
 
     rows = [
-        "| case | plain median | fast median | speed-up | plain IQR % | fast IQR % "
+        "| criterion | case | plain median | fast median | speed-up | plain IQR % | fast IQR % "
         "| target | kill if | verdict |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     cases: dict[str, object] = {}
     for name in names:
@@ -79,21 +97,26 @@ def main() -> None:
         )
         plain, fast = m["plain"], m["fast"]
         speedup = plain.median_s / fast.median_s
-        target, kill_if = CRITERIA[name]
-        result = verdict(name, speedup)
-        cases[name] = {
-            "plain": plain.to_dict(),
-            "fast": fast.to_dict(),
-            "speedup": speedup,
-            "target": target,
-            "kill_if": kill_if,
-            "verdict": result,
-        }
-        kill = "-" if kill_if is None else f"< {kill_if:.2f}{_X}"
-        rows.append(
-            f"| {name} | {_fmt(plain.median_s)} | {_fmt(fast.median_s)} | {speedup:.2f}{_X} "
-            f"| {plain.iqr_pct:.1f} | {fast.iqr_pct:.1f} | ≥ {target:.2f}{_X} | {kill} | {result} |"
-        )
+        for crit_name, c in CRITERIA.items():
+            if c.case != name:
+                continue
+            result = verdict(crit_name, speedup)
+            cases[crit_name] = {
+                "case": name,
+                "plain": plain.to_dict(),
+                "fast": fast.to_dict(),
+                "speedup": speedup,
+                "target": c.target,
+                "kill_if": c.kill_if,
+                "blocking": c.blocking,
+                "verdict": result,
+            }
+            kill = "-" if c.kill_if is None else f"< {c.kill_if:.2f}{_X}"
+            rows.append(
+                f"| {crit_name} | {name} | {_fmt(plain.median_s)} | {_fmt(fast.median_s)} "
+                f"| {speedup:.2f}{_X} | {plain.iqr_pct:.1f} | {fast.iqr_pct:.1f} "
+                f"| ≥ {c.target:.2f}{_X} | {kill} | {result} |"
+            )
 
     out.parent.mkdir(parents=True, exist_ok=True)
     payload = {

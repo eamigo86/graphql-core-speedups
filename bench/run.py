@@ -7,13 +7,14 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from bench import introspection, large_response, small_query
+from bench import introspection, large_response, mixed, small_query
 from bench._harness import Case, environment, measure
 
 BUILDERS: dict[str, Callable[[], Case]] = {
     "large": large_response.build,
     "small": small_query.build,
     "introspection": introspection.build,
+    "mixed": mixed.build,
 }
 
 
