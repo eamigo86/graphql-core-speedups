@@ -34,25 +34,145 @@ Speed-up = median without `FastExecutor` / median with it. "Native" is whether t
 The web frameworks and django-graphex time the whole request (routing, JSON, and for django-graphex the ORM).
 Per-row IQRs and the control arm are in the recorded files listed under [How it was measured](#how-it-was-measured).
 
-## What the numbers say
+## Why each case gains, or not
 
-- **Large responses gain about 8–17× where the native path applies**: from 8.331× (Django async view) to
-  17.275× (`execute_sync`). Frameworks add routing and JSON around the same execution, so their gain is lower
-  than the library's.
-- **Small queries in web frameworks gain little, about 1.015–1.056×.** Parsing and validation dominate, and
-  they stay in Python: Ariadne small is 615.218 µs without and 583.586 µs with. Only the bare library gains
-  on small (3.954× sync, 1.919× async).
-- **Async gains less than sync** in every framework: for example graphql-core 12.448× against 17.275×, Django
-  8.331× against 10.281×.
-- **Strawberry gains nothing as shipped** (0.979–1.014×, native: no). With the markers applied by the harness
-  it reaches 16.963× (sync) and 16.927× (async) on large. Strawberry does not set those markers today.
-- **django-graphex gains about 1.67× on a model schema with markers and `middleware=[]`** (large 1.667×,
-  `execute_field` 2002 → 1), because the ORM and view work remain. Its own playground benchmark shows 1.11×
-  large with `middleware=[]` (29.543 ms → 26.627 ms, `execute_field` 1143 → 1) and 1.03× small. With
-  django-graphex 4.4.0 from PyPI
-  there is no gain (0.995× large).
-- **As shipped, with 3 middleware entries, there is no native path at all:** middleware disables it (playground:
-  `failing conditions: ['no middleware']`, large 1.02×, small 0.99×, `execute_field` 1143 → 1143).
+**`FastExecutor` only replaces execution: resolving and completing fields after the query is parsed and
+validated.** Parsing, validation, HTTP routing, JSON encoding, ORM queries and view code are untouched. So the
+speed-up of a request is `total / (total − time saved in execution)`, and it is capped by the share of the
+request that execution takes. Two things decide the result for each case: whether the native path ran
+(`execute_field` calls drop to 1; the conditions are in
+[How it works](../usage/how-it-works.md) and [Limitations](../usage/limitations.md)), and how large that
+share is. "Saved" below is the plain median minus the fast median, computed from the recorded files; "share"
+is saved divided by the plain median (a lower bound on the execution share, since the native walk still
+spends some time).
+
+| Case | Saved, large (share) | Saved, small (share) | Why |
+|------|---------------------:|---------------------:|-----|
+| graphql-core `execute_sync` | 141.472 ms (94.2 %) | 34.691 µs (74.7 %) | Execution is the whole call; the document is parsed and validated outside the timing. |
+| graphql-core `execute` (async) | 154.987 ms (92.0 %) | 41.201 µs (47.9 %) | Same, through a shared event loop. |
+| Ariadne `graphql_sync` | 142.094 ms (94.1 %) | 31.632 µs (5.1 %) | Large is execution; small is parse and validate on every call. |
+| Ariadne `graphql` (async) | 153.741 ms (91.6 %) | 33.960 µs (5.2 %) | Same. |
+| Strawberry (a) `execute_sync` | −1.033 ms (−0.6 %) | −1.416 µs (−0.2 %) | No native path: unmarked hook and resolvers. |
+| Strawberry (a) `execute` (async) | −0.388 ms (−0.2 %) | 9.367 µs (1.3 %) | Same. |
+| Strawberry (b) `execute_sync` | 154.903 ms (94.1 %) | 34.715 µs (5.3 %) | Native once marked; small is parse and validate. |
+| Strawberry (b) `execute` (async) | 155.849 ms (94.1 %) | 29.951 µs (4.3 %) | Same. |
+| django-graphex 4.4.0 | −0.040 ms (−0.5 %) | −44.086 µs (−3.3 %) | No native path: unmarked hook and resolvers. |
+| django-graphex, markers (PR #271) | 3.388 ms (40.0 %) | 50.726 µs (3.8 %) | Native, but the ORM and the view are most of the request. |
+| FastAPI `def` | 144.544 ms (91.5 %) | 25.093 µs (1.8 %) | Native; routing, parse, validation and JSON surround it. |
+| FastAPI `async def` | 159.722 ms (89.5 %) | 38.010 µs (3.0 %) | Same. |
+| Litestar sync | 144.104 ms (93.1 %) | 14.403 µs (1.5 %) | Same. |
+| Litestar async | 157.673 ms (90.7 %) | 30.113 µs (3.4 %) | Same. |
+| Django sync view | 142.490 ms (90.3 %) | 27.224 µs (4.0 %) | Same. |
+| Django async view | 156.245 ms (88.0 %) | 38.447 µs (4.3 %) | Same. |
+| Graphene | not timed | not timed | Needs graphql-core < 3.3; `FastExecutor` needs 3.3. |
+
+### graphql-core
+
+- **Verdict:** gains most. `execute_sync` 17.275× large, 3.954× small; `execute` 12.448× large, 1.919× small;
+  `mixed` 9.407× and 7.822×.
+- **Cause:** the harness runs `execute_sync` (or `execute`) on a document that was parsed and validated once,
+  so the timed work is execution only. On large, `execute_field` drops from 95,001 to 1: the whole response is
+  completed in the native walk. Nothing else is in the call.
+- **Async gains less than sync** on large (12.448× against 17.275×) although it saves more time (154.987 ms
+  against 141.472 ms). The fast async arm is 13.538 ms against 8.693 ms for the sync arm, so 4.845 ms of
+  async-only cost stays in both arms. The recorded files show the effect but no profile of it, so the cause is
+  not established: it is measured, not profiled. On small, the harness runs each async call through
+  `RUNNER.run(...)` on a shared event loop, and the async call is 44.835 µs against 11.745 µs fast; that fixed
+  cost is likely the loop round trip (an inference, not profiled).
+- **`mixed`:** a custom resolver on `Person.name` and `Pet.name` is still called from Python on every object.
+  The native walk calls it (0.3.0) instead of handing the field to graphql-core, which keeps the gain high, but
+  the fast arm grows from 8.693 ms (large) to 15.902 ms, so 9.407× instead of 17.275×.
+
+### Ariadne
+
+- **Verdict:** same as the library on large (17.004× sync, 11.878× async, `execute_field` 95,001 → 1), almost
+  nothing on small (1.054×, 1.055×).
+- **Cause:** Ariadne's schema leaves `resolve=None` on plain fields, so the native path applies. Small is
+  615.218 µs plain and 583.586 µs fast, and 31.632 µs is saved: about what the bare library saves on the same
+  query (34.691 µs). The remaining ~584 µs is parsing, validation and Ariadne's own wrapping, which
+  `FastExecutor` does not touch (the bare-library figure is from a document parsed once, so this is an
+  inference from two separate measurements).
+- `mixed` 8.696× sync and 7.354× async: the same effect as in graphql-core.
+
+### Strawberry
+
+- **(a) As shipped: no gain** (0.994× sync, 0.998× async large; 0.979–1.014× across all rows). `native: no`,
+  `execute_field` 95,001 → 95,001: the native path is never taken. Strawberry's `is_awaitable` hook is
+  unmarked and its basic-field resolvers are closures without a [marker](../usage/markers.md); either one
+  keeps the operation in graphql-core ([Limitations](../usage/limitations.md)). The combined class falls back
+  to graphql-core's own completion, so the two arms do the same work and differ by noise
+  (control arm 0.991–1.016×).
+- **(b) With markers applied by the harness: 16.963× sync, 16.927× async large**, `execute_field` 95,001 → 1.
+  This is a simulation, not Strawberry's behaviour: the harness marks 72 basic-field closures
+  (`getattr_strict`) and `optimized_is_awaitable`. It shows what marking would give: about the library's
+  ratio, because on large execution is 94.1 % of the request. Small is 1.056× and 1.045×: parsing and
+  validation stay in Python.
+- **Async matches sync in (b)** (16.927× against 16.963×), unlike the other frameworks. This is measured and not
+  profiled.
+- **`mixed` (b) 5.749× and 5.594×,** lower than graphql-core's 9.407× because the fast arm keeps the custom
+  resolver calls in Python: 31.425 ms against 15.902 ms for the bare library. Why Strawberry's resolver calls
+  cost more than graphql-core's was not profiled.
+
+### django-graphex
+
+- **4.4.0 from PyPI: no gain** (0.995× large, 0.968× small, 1.001× `mixed`; `execute_field` 2002 → 2002,
+  `native: False`). In this harness the view runs with `middleware=[]`, so middleware is not the cause. The
+  causes are the two documented in [django-graphex](../integrations/django-graphex.md#what-reaches-the-native-path):
+  the view's `is_awaitable` hook (`track_awaitable`) and the model-field resolver closures carry no marker.
+  The harness records `native: False` but not which condition failed.
+- **With the markers of django-graphex PR #271 (not in a release yet) and `middleware=[]`: 1.667× large,
+  1.040× small, 1.675× `mixed`** (`execute_field` 2002 → 1). The native path runs, but saves only 3.388 ms of
+  an 8.470 ms request, 40.0 %. The remaining 5.082 ms is the ORM queries, `RequestFactory`, the view and the
+  JSON response, which `FastExecutor` does not touch (not profiled separately). Small saves 50.726 µs of
+  1.321 ms, 3.8 %. The large response has 2002 `execute_field` calls where the bare library has 95,001, so
+  there is far less execution to remove (inference from the counts).
+- **In django-graphex's own playground, as shipped: no native path.** The three middleware entries disable it:
+  `failing conditions: ['no middleware']`, `_fast=False`, `execute_field` 1143 → 1143, large 43.750 → 43.091 ms
+  (1.02×), small 0.428 → 0.431 ms (0.99×).
+- **Playground with markers and `middleware=[]`: 1.11× large, 1.03× small.** `failing conditions: none`,
+  `execute_field` 1143 → 1, large 29.543 → 26.627 ms (2.916 ms saved of 29.543 ms, 9.9 %), small 0.398 →
+  0.387 ms (11 µs saved, 2.8 %). The playground adds ORM queries, pagination and nested list resolvers; the
+  diagnosis reports 9 of 20 selected fields as plain reads; the other 11 are not, and are called from the
+  native walk (`execute_field` 1143 → 1).
+  The 3 middleware entries are costly in themselves: the plain large arm is 43.750 ms with them and
+  29.543 ms without (same query, separate runs of the same benchmark, so the cause is an inference).
+- **Verdict:** the gain is not significant. Only a synthetic model schema at its largest size reaches 1.67×.
+
+### FastAPI, Litestar, Django
+
+- **Large gains 8.331–14.415×, small 1.015–1.045×.** All three call `graphql_sync` or `graphql` on a native
+  schema: `execute_field` 95,001 → 1 on large. Their routing, request validation, JSON encoding and test
+  client run around it and do not change: after the speed-up a large request still takes 13.445 ms (FastAPI
+  `def`) to 21.313 ms (Django async view), against 8.693 ms for the bare `execute_sync`.
+- **Small is 1.5–5.3 % of the request:** 14.403–38.447 µs saved on requests of 0.649–1.417 ms. Every small
+  request parses and validates the query, and that time stays.
+- **Async gains less than sync on large:** FastAPI 9.527× against 11.751×, Litestar 10.784× against 14.415×,
+  Django 8.331× against 10.281×. The async arm saves more time (for example 159.722 ms against 144.544 ms for
+  FastAPI) but its fast arm is slower (18.732 ms against 13.445 ms). Not profiled.
+
+### Graphene
+
+Not compatible and not timed. Graphene 3.4.3 requires graphql-core < 3.3, and `FastExecutor` subclasses the
+`IncrementalExecutor` of graphql-core 3.3 (`TESTED_GRAPHQL_CORE` is 3.3.1 and 3.3.2). graphql-core 3.2 has no
+such class ([Graphene](../integrations/graphene.md)).
+
+### The `mixed` column
+
+`mixed` puts a custom resolver on `Person.name` and `Pet.name`. Each call stays in Python, so every row with
+the native path gains less on `mixed` than on large: graphql-core 9.407× (large 17.275×), Ariadne 8.696×
+(17.004×), Strawberry (b) 5.749× (16.963×). The time saved is similar (133.279–149.239 ms); what changes is the
+fast arm, which grows by the cost of the resolver calls. django-graphex `mixed` equals its large figure
+(1.675× against 1.667×) because the ORM and the view dominate both. The web frameworks were not timed on
+`mixed`.
+
+### How to read the rule
+
+- **Gain is large** when the request is mostly execution of default or marked fields: the library calls and
+  Ariadne or Strawberry (b) on large (about 94 % saved).
+- **Gain is small** when something else dominates: parsing and validation on small queries (every framework,
+  1.015–1.056×), the ORM and the view in django-graphex (1.03–1.67×).
+- **No gain** when the native path is not taken: Strawberry (a), django-graphex 4.4.0, and django-graphex as
+  shipped with middleware.
 
 ## Library cases
 

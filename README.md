@@ -38,7 +38,9 @@ resolver hands control back to Python.
 | django-graphex with markers (unreleased PR) | 1.667× | 1.040× |
 
 Small queries in web frameworks gain little because parsing and validation dominate. Strawberry and
-django-graphex 4.4.0 gain nothing until they mark their resolvers; middleware disables the native path.
+django-graphex 4.4.0 gain nothing as shipped, and django-graphex gains little even with markers (the ORM and
+the view dominate); middleware disables the native path. The reason for each row is in
+[Why each case gains, or not](docs/v0.3/results.md#why-each-case-gains-or-not).
 
 - **Ranges, one machine.** The released ranges span the v0.1 runs: three of the large and small cases, two of the
   others, each interleaved with plain graphql-core in the same process. All of them ran on one Apple M3 Max

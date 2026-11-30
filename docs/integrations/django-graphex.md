@@ -4,13 +4,18 @@
 models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same range as `graphql-core-speedups`).
 `FastExecutor` plugs into its views and returns identical results.
 
-!!! warning "No speed-up with django-graphex 4.4.0"
-    With the released django-graphex 4.4.0 the native path is **not** reached, with `graphql-core-speedups`
-    0.1.0, 0.2.0 or 0.3.0 (unreleased): 0.995× large, 0.968× small, `execute_field` 2002 → 2002. Its resolvers and its `is_awaitable` hook carry no
-    [markers](../usage/markers.md), which 0.2.0 needs. A separate django-graphex pull request adds them; it is
-    not part of 4.4.0, and until a django-graphex release contains it, the outcome below does not change.
-    See [What reaches the native path](#what-reaches-the-native-path). The steps below are safe to follow:
-    results are identical.
+!!! warning "Verdict: no meaningful gain with django-graphex"
+    - **As shipped (django-graphex 4.4.0): no gain.** The native path is not reached: 0.995× large, 0.968× small,
+      `execute_field` 2002 → 2002. Its resolvers and its `is_awaitable` hook carry no
+      [markers](../usage/markers.md), and the view's default 3 middleware entries disable the native path
+      anyway (`failing conditions: ['no middleware']`, 1143 → 1143 in django-graphex's playground).
+    - **With the markers of django-graphex PR #271 (not in a release yet) and `middleware=[]`:** about 1.1× large
+      (1.11×) and 1.03× small in django-graphex's playground, and 1.67× only on the harness's model schema at its
+      largest size (1.040× small). The ORM and the view dominate the request, and `FastExecutor` replaces only
+      execution.
+    - **The gain is not significant,** so this page is for completeness, not a recommendation. The reason for
+      every number is in [Why each case gains, or not](../v0.3/results.md#why-each-case-gains-or-not).
+    - The steps below are safe to follow: results are identical.
 
 ## Install
 
@@ -151,7 +156,7 @@ different version of this package.
 ## Markers (unreleased)
 
 What `FastExecutor` needs from django-graphex is on the django-graphex side, in a separate pull request
-(django-graphex PR #271, branch `feat/speedups-markers`) that is not part of this repository or of 4.4.0:
+(django-graphex PR #271, not in a release yet; branch `feat/speedups-markers`) that is not part of this repository or of 4.4.0:
 
 - the plain closures marked `("attr", name, "dict_or_getattr_none")`;
 - `track_awaitable` marked `("is_awaitable", "builtins_not_awaitable")`.
@@ -172,7 +177,7 @@ the whole model schema is native, `execute_field` 2002 → 1:
 | Small | 1.321 ms | 1.270 ms | 1.040× |
 | Mixed | 8.449 ms | 5.044 ms | 1.675× |
 
-The gain is small compared with the library's because the ORM and the view dominate. django-graphex's own
+The gain is small compared with the library's because the ORM and the view dominate: 3.388 ms of an 8.470 ms request is execution (40.0 %). See [Why each case gains, or not](../v0.3/results.md#why-each-case-gains-or-not). django-graphex's own
 playground benchmark (CPython 3.14.0, GC enabled, 11 recorded rounds; django-graphex `e458452`) gives 1.11× on its large
 query with `middleware=[]` (29.543 ms → 26.627 ms; `execute_field` 1143 → 1) and 1.03× on its small one.
 **With django-graphex's default 3 middleware entries there is no native path at all**: middleware disables it

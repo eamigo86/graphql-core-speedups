@@ -41,7 +41,9 @@ commands and the limits are in [0.3.0 results](v0.3/results.md):
 | django-graphex 4.4.0 (PyPI) | 0.995× (no native path) | 0.968× |
 | django-graphex with markers (unreleased PR) | 1.667× | 1.040× |
 
-Small queries in web frameworks gain little because parsing and validation dominate.
+Small queries in web frameworks gain little because parsing and validation dominate. django-graphex gains little
+even with markers (the ORM and the view dominate). The reason for each row is in
+[Why each case gains, or not](v0.3/results.md#why-each-case-gains-or-not).
 
 !!! warning "Where the v0.1 numbers come from"
     The ranges span the v0.1 runs on one Apple M3 Max with CPython 3.12.11, each interleaved with plain
