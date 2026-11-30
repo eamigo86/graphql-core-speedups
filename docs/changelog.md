@@ -54,7 +54,8 @@ Set in `Cargo.toml`.
   `bench/results/v0.3/frameworks-perf/`; see [0.3.0 results](v0.3/results.md)). Large responses gain
   8.331–17.275× where the native path applies; small web queries 1.015–1.056×; Strawberry as shipped
   0.979–1.014× (no native path); django-graphex 4.4.0 0.995× large (no native path), and 1.667× with the
-  unreleased markers PR; Graphene is not compatible. Middleware disables the native path.
+  unreleased markers PR; Graphene is not compatible. Middleware disables the native path. The results page
+  now explains, case by case, why each framework gains or not (django-graphex: the gain is not significant).
 - **Fixed: a swapped resolver or a changed argument default is seen on called fields.** The plan snapshots
   a custom resolver and the arguments coerced once, but 0.2.0's `execute_field` read both live. For a field
   the walk calls, it now checks, once per field and root-field completion, that `field.resolve` is the

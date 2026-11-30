@@ -38,7 +38,9 @@ resolver hands control back to Python.
 | django-graphex with markers (unreleased PR) | 1.667× | 1.040× |
 
 Small queries in web frameworks gain little because parsing and validation dominate. Strawberry and
-django-graphex 4.4.0 gain nothing until they mark their resolvers; middleware disables the native path.
+django-graphex 4.4.0 gain nothing as shipped, and django-graphex gains little even with markers (the ORM and
+the view dominate); middleware disables the native path. The reason for each row is in
+[Why each case gains, or not](docs/v0.3/results.md#why-each-case-gains-or-not).
 
 - **Ranges, one machine.** The released ranges span the v0.1 runs: three of the large and small cases, two of the
   others, each interleaved with plain graphql-core in the same process. All of them ran on one Apple M3 Max
@@ -133,7 +135,8 @@ before the cost of its own override.
   slower than Strawberry alone (0.1.0 gate: 1.01×, 1,000 people with 3 friends each).
 - **django-graphex** 4.4.0 does not reach the native path: it has no markers yet (0.995× large). With the
   markers of the unreleased django-graphex PR #271 and `middleware=[]`: 1.667× on a model schema, 1.11× on its
-  playground (large); ORM and view work dominate. With its default 3 middleware entries there is no native path.
+  playground (large); ORM and view work dominate. With the playground's 3 middleware entries there is no native
+  path: any middleware disables it.
 - **graphene** does not support graphql-core 3.3.
 
 Details: [Integrations](docs/integrations/index.md), [0.3.0 results](docs/v0.3/results.md) and

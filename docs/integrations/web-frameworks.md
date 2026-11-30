@@ -31,7 +31,8 @@ was **not** reached, `FastExecutor` was still accepted and the response was iden
     | Litestar 2.25.0 | sync + `sync_to_thread` | 14.415× | 1.015× |
     | Litestar 2.25.0 | async + `graphql` | 10.784× | 1.035× |
 
-    Small queries gain little because parsing and validation dominate; async gains less than sync.
+    Small queries gain little because parsing and validation dominate; on large, async gains less than sync. The reason for each case is in
+    [Why each case gains, or not](../v0.3/results.md#why-each-case-gains-or-not).
 
 !!! note "Library versions"
     Observed with Django 6.1.3, FastAPI 0.165.0 (Starlette 1.10.0), Litestar 2.25.0, graphql-core 3.3.2 and
