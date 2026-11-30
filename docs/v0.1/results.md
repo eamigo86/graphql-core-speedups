@@ -98,6 +98,28 @@ Sources: `bench/results/v0.1/spike-ab/{1-spike-1ad0de4,2-v0.1,3-spike-1ad0de4}.j
 floor's IQR is 11.6 % this time). What is left is mostly building the
 response's Python objects. The JSON-bytes output mode (RFC §6.4, v0.3) would remove that.
 
+## Linux x86-64 (GitHub-hosted runners)
+
+Three manual runs of `.github/workflows/bench.yml` on `main` at `9a1a4ef` (0.1.1, the same native code as
+v0.1), CPython 3.12.16, graphql-core 3.3.2. Each run got a different shared 4-vCPU runner:
+
+| Run | CPU | large | small | mixed |
+|-----|-----|------:|------:|------:|
+| 46363882830 | AMD EPYC 9V74 | 14.66× | 4.61× | 1.54× |
+| 46363892828 | AMD EPYC 9V45 | 17.20× | 4.62× | 1.52× |
+| 46363903003 | AMD EPYC 7763 | 18.01× | 4.26× | 1.50× |
+
+Sources: `bench/results/linux/run-*/compare.json` and `machine.txt`. The IQR of these three cases is at most
+6.9 % in every run.
+
+- **Same shape as on the M3 Max.** Large 14.7–18.0× (13.4–14.5× there), small 4.3–4.6× (4.3–4.4×), mixed
+  about 1.5× (1.47–1.50×).
+- **The fallback overhead cannot be judged on these runners.** The introspection samples are bimodal for
+  both plain graphql-core and `FastExecutor` (for example 1.64 s and 2.47 s within one run), with an IQR of
+  24–50 %. The speed-ups they produce (1.01–1.48×) are noise, not a gain; `overhead-introspection.txt`
+  has the same problem. The fallback evidence remains the M3 Max runs above (at most 1.5 % slower).
+- A quiet dedicated Linux machine, or CodSpeed (postponed), would be needed for the fallback gate on Linux.
+
 ## Fallback overhead
 
 **Before (spike):** fallback-only work was 1.75× slower, because every `complete_value` call went through a

@@ -1,0 +1,8 @@
+| variant | median | min | IQR % | GC share | full GC passes / 20 calls |
+|---|---|---|---|---|---|
+| execute_sync | 347.927 ms | 344.092 ms | 3.6 | 2.3 % | 6 |
+| FastExecutor | 19.994 ms | 19.554 ms | 3.4 | 29.6 % | 6 |
+| hand-written floor | 10.802 ms | 10.398 ms | 3.7 | 48.4 % | 6 |
+
+execute_sync / floor (medians): 32.21x
+FastExecutor / floor (medians): 1.85x
