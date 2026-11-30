@@ -1,21 +1,23 @@
 # Limitations
 
-!!! info "0.2.0 (unreleased) versus 0.1.x (released)"
-    This page describes 0.2.0, on the `feat/framework-reach` branch. PyPI has 0.1.0 only. What 0.1.x did not
+!!! info "0.3.0 (unreleased) versus 0.1.x (released)"
+    This page describes 0.3.0, on the `feat/native-resolvers` branch. PyPI has 0.1.0 only. What 0.1.x did not
     cover is listed in the [changelog](../changelog.md).
 
-## Not in 0.2.0
+## Not in 0.3.0
 
-- **Native custom-resolver callbacks.** A field with a custom resolver (not a marked attribute read) runs in
-  graphql-core: the object around it is native, the field is delegated to `execute_field`. Calling
-  resolvers from Rust is not done.
-- **Unmarked framework resolvers and hooks.** A resolver or an `is_awaitable` hook is read natively only when
-  it carries a [marker](markers.md). Without one it is delegated (resolver) or leaves the operation in
-  graphql-core (hook). Today that is the case for Strawberry and for the released django-graphex 4.4.0; see
+- **Resolvers are still Python.** A custom resolver is called from the native walk, but it is still your
+  Python function: the call, the argument coercion and the info it receives cost what they cost. A
+  [marker](markers.md) lets the walk skip the call for a plain attribute read.
+- **Unmarked framework hooks.** An `is_awaitable` hook is used natively only when it carries a
+  [marker](markers.md#is_awaitable-hooks). Without one the operation stays in graphql-core. Today that is
+  the case for Strawberry and for the released django-graphex 4.4.0; see
   [Integrations](../integrations/index.md).
-- **Objects with no native field.** An object whose selected fields are all delegated is completed by
-  graphql-core, and gains nothing.
-- **Fields with arguments.** They are delegated, even on the default resolver.
+- **Abstract return types.** A field of an interface or union type is handed to graphql-core's
+  `execute_field`; the runtime object below it is native.
+- **Objects with no native field.** An object whose selected fields are all delegated (abstract types,
+  resolvers that are not callable) is completed by graphql-core, and gains nothing.
+- **Fields with arguments on the default resolver.** They are delegated.
 - **JSON-bytes output and an introspection fast path.** Both are planned for a later release.
 - **Platform matrix.** All numbers come from one machine. Linux x86-64 and CPython 3.13/3.14 have not been
   measured. CI tests on 3.12 and 3.14, but it does not benchmark.
@@ -26,7 +28,7 @@ The native path is off for the whole execution when there is middleware, a custo
 abort signal, an `is_awaitable` hook that is neither graphql-core's sentinel, graphql-core's own nor
 [marked](markers.md#is_awaitable-hooks), a document with directives on fields or fragments, or an executor
 class that overrides a method the native path skips. Inside a native execution, an object is native when at
-least one selected field is readable natively. See [How it works](how-it-works.md#what-runs-natively).
+least one selected field is readable or callable natively. See [How it works](how-it-works.md#what-runs-natively).
 
 A schema must not be mutated once it has been executed with `FastExecutor`: the native plans snapshot each
 field's `resolve`, its marker and the type's `is_type_of`.

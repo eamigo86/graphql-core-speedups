@@ -7,8 +7,8 @@
 
 A **marker** is how a framework author tells `FastExecutor` that a callable is something the native path may
 do itself. `FastExecutor` cannot look inside a resolver, so without a marker it treats a resolver as opaque:
-the field is delegated to graphql-core, or, for an `is_awaitable` hook, the whole operation stays in
-graphql-core. A marker is a promise by the author; `FastExecutor` cannot verify it.
+the resolver is called (as it would be anyway, since 0.3.0 calls custom resolvers from the native walk),
+or, for an `is_awaitable` hook, the whole operation stays in graphql-core. A marker is a promise by the author; `FastExecutor` cannot verify it.
 
 There are two markers, both set as the attribute `__graphql_speedups__` on the callable:
 
@@ -37,7 +37,7 @@ resolver would call it, it is not one of these two reads, so do not mark it.
 ### Strict validation
 
 A marker is accepted only when it is exactly well formed, and anything else is silently treated as
-**unmarked** (the field is delegated, which is always correct). Accepted means all of these:
+**unmarked** (the resolver is called, which is always correct). Accepted means all of these:
 
 - `type(marker) is tuple` with exactly three items: a tuple subclass or a list is rejected;
 - each item is exactly a `str` (`type(item) is str`): a `str` subclass is rejected;
@@ -46,7 +46,7 @@ A marker is accepted only when it is exactly well formed, and anything else is s
 - reading `__graphql_speedups__` from the resolver does not raise.
 
 The marker is read from the resolver object itself, when a plan is built. Fields with arguments (in the
-schema or in the query) are delegated even when marked: a marked resolver is a read of the root value only.
+schema or in the query) are called even when marked: a marked resolver is a read of the root value only.
 
 ### What you promise
 

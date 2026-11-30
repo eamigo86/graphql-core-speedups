@@ -19,15 +19,16 @@ graphql_sync(schema, source, root_value, executor_class=FastExecutor)
 It is constructed by graphql-core with the usual executor arguments. At construction it decides once whether
 the native path may be used for the execution.
 
-!!! info "0.2.0 (unreleased)"
-    The behaviour below is that of 0.2.0, on the `feat/framework-reach` branch. PyPI has 0.1.0 only. In
-    0.1.x an object was native only when all its fields were plain and execution was synchronous.
+!!! info "0.3.0 (unreleased)"
+    The behaviour below is that of 0.3.0, on the `feat/native-resolvers` branch. PyPI has 0.1.0 only. In
+    0.1.x an object was native only when all its fields were plain and execution was synchronous; in 0.2.0
+    custom resolvers still went through `execute_field`.
 
 The native path hooks `complete_object_value` and `complete_list_value`. An object is completed natively when
-at least one selected field is natively readable: a field on graphql-core's default resolver, or one whose
-resolver carries a [marker](../usage/markers.md). Every other field of that object (custom resolver,
-arguments, abstract type) is handed to graphql-core's own `execute_field`. An object whose fields are all
-delegated stays in graphql-core.
+at least one selected field is natively readable or callable: a field on graphql-core's default resolver, one
+whose resolver carries a [marker](../usage/markers.md), or one with a custom resolver, which the walk calls
+itself with graphql-core's info and argument coercion. A field of an abstract type is handed to graphql-core's
+own `execute_field`. An object whose fields are all delegated stays in graphql-core.
 
 `is_type_of` is called natively, once per object and before any field is read. Awaitables are completed like
 graphql-core completes them, so async execution is native when the executor's `is_awaitable` is the

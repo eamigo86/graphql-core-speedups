@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+On the `feat/native-resolvers` branch, stacked on 0.2.0's `feat/framework-reach`; not tagged, not on PyPI.
+Set in `Cargo.toml`.
+
+- **Custom resolvers are called from the native walk.** A field with a callable resolver, with or without
+  arguments, is no longer handed to graphql-core's `execute_field`. The walk builds the info with the
+  executor's `build_resolve_info` (framework overrides keep working), coerces the arguments with graphql-core's
+  `get_argument_values`, calls `resolver(source, info, **args)` and completes the result natively: objects and
+  lists stay in the walk, an awaitable goes through the same pending path as any other awaitable, and an
+  exception goes to `handle_field_error` at the field. Call order, `info.path`, error paths and locations and
+  the one-read-per-value rule are graphql-core's; the differential test compares the resolver-call log,
+  arguments included, in sync and async modes.
+- **Arguments are coerced once per field node when that is safe**: no argument is a variable and every
+  declared argument is a specified scalar. Lists, input objects, enums and custom scalars are coerced on every
+  call, and a coercion error is never cached.
+- **Only abstract return types are still delegated.** A field of an interface or union type (and a resolver
+  that is not callable) goes to `execute_field`. An object whose selected fields are all delegated is still
+  completed by graphql-core.
+- **Operations made only of custom resolvers keep the hook.** Introspection, whose fields all have
+  resolvers, now runs in the native walk instead of falling back.
+- A private class attribute `FastExecutor._native_resolvers` (False reproduces 0.2.0's delegation) exists for
+  same-process benchmarks; it is not API.
+
+Measured on one machine (Apple M3 Max, CPython 3.12.11, graphql-core 3.3.2), the native-call executor against
+the 0.2.0 delegation (`FastExecutor` with `_native_resolvers = False`), interleaved in one process,
+`bench/native_resolvers_ab.py --repeat 21`, recorded in `bench/results/v0.3/native-resolvers-ab.txt`. The
+pairing's noise floor is the `control` column (the native-call executor against itself):
+
+| Case | Delegation / native call | Delegation IQR % | Native-call IQR % | Control |
+|------|-------------------------:|-----------------:|------------------:|--------:|
+| large | 1.020× | 3.6 | 2.4 | 0.996× |
+| small | 1.000× | 1.7 | 0.8 | 1.002× |
+| introspection (fallback case) | 1.638× | 1.4 | 1.0 | 1.001× |
+| mixed (resolvers on `Person.name`, `Pet.name`) | 1.359× | 1.3 | 4.4 | 1.009× |
+| mixed-marked | 0.993× | 3.6 | 2.3 | 1.012× |
+
+The first two prototype runs, recorded in `bench/results/v0.3/native-resolvers-ab-run1.txt` and `-run2.txt`,
+were not reliable: `mixed` had IQRs of 96 to 135 % in both, and `mixed-marked` (identical code in both arms)
+read 2.042× in run 1 (IQRs 61.1 and 970.4 %) and 0.431× in run 2, in opposite directions. Full GC passes
+landed in some samples and not in others, as in 0.2.0's `mixed` figures. They read `mixed` at 1.327× and
+1.344×. The script now freezes the case's data before measuring and times a control arm; the run above and
+`-run3.txt` (`mixed` 1.387×) have every IQR under 5 %.
+
+`bench.compare --repeat 21` against plain graphql-core (`bench/results/v0.3/compare-3.3.2.json`; its
+`mixed` and `mixed-marked` timings carry IQRs of 57.5 % and 73.3 % there, as in 0.2.0, so only large, small and
+fallback are used): large 15.54× (0.2.0: 15.27×), small 4.16× (0.2.0: 4.19×), fallback (introspection) 1.51×
+(0.2.0: 1.01×). graphql-core's own `tests/execution` suite with `FastExecutor` as the default executor:
+3.3.2 passes 738/738 and 3.3.1 688/688, no differences; native completions 140 and 139 (124 and 123 in
+0.2.0) (`bench/results/v0.3/upstream-summary-3.3.2.txt`, `upstream-3.3.1.txt`).
+
 ## 0.2.0 (unreleased)
 
 On the `feat/framework-reach` branch; not tagged, not on PyPI (0.1.0 is the only release). Set in `Cargo.toml`.
