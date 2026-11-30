@@ -1,6 +1,6 @@
 # RFC 0001 — A Rust accelerator for graphql-core
 
-**Status:** draft (spike) · **Author:** Ernesto Pérez Amigo · **Date:** 2026-11-29 · **Working name:** `graphql-core-speedups` (to be confirmed on PyPI)
+**Status:** draft (spike) · **Author:** Ernesto Pérez Amigo · **Date:** 2026-11-29 · **Package name:** `graphql-core-speedups`
 
 > This is a **spike RFC**: its first deliverable is a go/no-go decision, not a library. If the spike misses its kill criteria, the outcome is a benchmark write-up and the project stops there.
 
