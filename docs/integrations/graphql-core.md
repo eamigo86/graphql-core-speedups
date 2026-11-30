@@ -60,6 +60,10 @@ resolver and completed in Rust.
 Versions: graphql-core 3.3.2, graphql-core-speedups 0.1.0 (released) and 0.2.0 (built from the
 `feat/framework-reach` branch, unreleased).
 
+**0.3.0 measurement (unreleased).** Timed with and without `FastExecutor`, interleaved, large = 5,000
+persons ([0.3.0 results](../v0.3/results.md)): `execute_sync` 18.199× large, 4.129× small, 9.651× mixed;
+`execute` (async) 12.543× large, 1.930× small, 8.051× mixed. Native in every row.
+
 !!! info "Async"
     `await graphql(...)` and `execute(...)` accept `executor_class=FastExecutor` too. With 0.1.0 they ran
     graphql-core's own code. With 0.2.0 (unreleased) `await graphql(...)` took the native path in the async

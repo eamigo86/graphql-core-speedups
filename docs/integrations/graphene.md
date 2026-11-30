@@ -25,6 +25,9 @@ The v0.1 probe output (`bench/results/v0.1/frameworks/graphene.txt`) records gra
 `graphql-core<3.3,>=3.1` requirement. The resolver error, the backtracking to graphene 2.0 and the
 `ImportError` were reproduced with uv against graphql-core-speedups 0.1.0.
 
+The 0.3.0 measurement records the incompatibility (graphql-core `< 3.3` required) and does not time Graphene
+([0.3.0 results](../v0.3/results.md)).
+
 ## What to do instead
 
 - Keep Graphene on graphql-core 3.2 and skip the accelerator.

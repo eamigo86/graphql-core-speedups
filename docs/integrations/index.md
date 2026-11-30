@@ -9,8 +9,11 @@ the real library; the pages state what was observed, and with which version of `
       synchronous execution was native, and only when every field of an object was plain.
     - **0.2.0 (unreleased).** Observed on the `feat/framework-reach` branch, built from the working tree.
       Async execution is native, and objects with some custom-resolver fields are native too. Not on PyPI.
+    - **0.3.0 (unreleased).** Measured on the `feat/native-resolvers` branch, with timings, for every
+      framework: [0.3.0 results](../v0.3/results.md). Custom resolvers are called from the native walk, so
+      a field with a resolver no longer ends the native path for its object.
 
-    Where the two differ, the tables show both.
+    Where the versions differ, the tables show them.
 
 ## The rule: what the native path needs
 
@@ -32,21 +35,23 @@ That has two consequences:
 
 ## Overview
 
-| Library | Entry point | Native path, 0.1.x (released) | Native path, 0.2.0 (unreleased) | Web frameworks |
-|---------|-------------|-------------------------------|---------------------------------|----------------|
-| [graphql-core](graphql-core.md) 3.3.1, 3.3.2 | `executor_class=FastExecutor` | **yes**, `execute_sync` / `graphql_sync` only | **yes**, sync and async (`graphql`, `execute`) | [Django, FastAPI, Litestar](web-frameworks.md) |
-| [django-graphex](django-graphex.md) 4.4.0 | `GraphQLView.as_view(executor_class=FastExecutor)` | no | no: the released view has no markers yet; a separate django-graphex PR adds them | Django only |
-| [Strawberry](strawberry.md) 0.341.3 | `execution_context_class=Fast`, a `FastExecutor` combined with Strawberry's context | no | no: its hook and basic-field resolvers are unmarked | [Django, FastAPI, Litestar](web-frameworks.md) |
-| [Ariadne](ariadne.md) 1.1.1 | `graphql_sync(..., execution_context_class=FastExecutor)` | **yes**, `graphql_sync` only | **yes**, `graphql_sync`, the async `graphql()` and the ASGI `GraphQL` app | [Django, FastAPI, Litestar](web-frameworks.md) |
-| [Graphene](graphene.md) 3.4.3 | none | not compatible: needs graphql-core `<3.3` | not compatible | none |
+| Library | Entry point | Native path, 0.1.x (released) | Native path, 0.2.0 (unreleased) | Measured, 0.3.0 (unreleased) | Web frameworks |
+|---------|-------------|-------------------------------|---------------------------------|------------------------------|----------------|
+| [graphql-core](graphql-core.md) 3.3.1, 3.3.2 | `executor_class=FastExecutor` | **yes**, `execute_sync` / `graphql_sync` only | **yes**, sync and async (`graphql`, `execute`) | native; large 18.199× sync, 12.543× async | [Django, FastAPI, Litestar](web-frameworks.md) |
+| [django-graphex](django-graphex.md) 4.4.0 | `GraphQLView.as_view(executor_class=FastExecutor)` | no | no: the released view has no markers yet; a separate django-graphex PR adds them | 4.4.0: no native path, 1.006× large. With the unreleased markers PR #271: native (`execute_field` 2002 → 1), 1.644× large | Django only |
+| [Strawberry](strawberry.md) 0.341.3 | `execution_context_class=Fast`, a `FastExecutor` combined with Strawberry's context | no | no: its hook and basic-field resolvers are unmarked | no native path as shipped: 0.992× large (sync), 0.994× (async) | [Django, FastAPI, Litestar](web-frameworks.md) |
+| [Ariadne](ariadne.md) 1.1.1 | `graphql_sync(..., execution_context_class=FastExecutor)` | **yes**, `graphql_sync` only | **yes**, `graphql_sync`, the async `graphql()` and the ASGI `GraphQL` app | native; large 16.969× sync, 11.979× async | [Django, FastAPI, Litestar](web-frameworks.md) |
+| [Graphene](graphene.md) 3.4.3 | none | not compatible: needs graphql-core `<3.3` | not compatible | not compatible; not timed | none |
 
 "Native path" means the observed outcome: `FastExecutor` kept the native path and graphql-core's
 `execute_field` ran once instead of once per field. Results were identical to plain execution in every case,
-in both versions.
+in both versions. The 0.3.0 column is a timed measurement; its figures are in
+[0.3.0 results](../v0.3/results.md).
 
 !!! info "What counts as a speed-up"
     The native path is where the benchmark gains come from ([v0.1 results](../v0.1/results.md)). A "no"
-    above means identical results at graphql-core's own speed. Figures are in
+    above means identical results at graphql-core's own speed. Figures for 0.3.0 are in
+    [0.3.0 results](../v0.3/results.md); the others in
     [Benchmarks](../benchmarks.md), and the benchmark schema is in
     [Schema and data](../benchmarks/schema.md).
 
