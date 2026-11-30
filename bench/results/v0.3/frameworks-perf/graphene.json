@@ -17,12 +17,12 @@
     "power_source": "-InternalBattery-0 (id=38010979)\t80%; AC attached; not charging present: true",
     "graphql_core_version": "3.3.2",
     "graphql_core_source": "index",
-    "graphql_file": "/var/folders/4b/5x1by4zd1rd8m5_rc0yz_15h0000gn/T/.tmp0yeXFu/archive-v0/Dz3I8VBQFiyfgzDX/lib/python3.12/site-packages/graphql/__init__.py",
-    "timestamp_utc": "2026-11-30T09:14:20.399270+00:00",
+    "graphql_file": "/var/folders/4b/5x1by4zd1rd8m5_rc0yz_15h0000gn/T/.tmpWcyPkv/archive-v0/V9feTLJoNWwxFutL/lib/python3.12/site-packages/graphql/__init__.py",
+    "timestamp_utc": "2026-11-30T10:20:36.391821+00:00",
     "packages": {
       "graphql-core-speedups": "0.3.0 (file:///Users/eamigo/Documents/Work/graphql-core-speedups)"
     },
-    "speedups_git_sha": "d62696c9307ff899b75f4837a289c9c7eb4ef2f6",
+    "speedups_git_sha": "a08549b6bd7a442bea19e2b2302c6aeee7d5e3b7",
     "speedups_git_dirty": true,
     "native_extension": true
   },

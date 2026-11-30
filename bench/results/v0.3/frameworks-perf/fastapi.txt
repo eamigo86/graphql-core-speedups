@@ -1,6 +1,6 @@
 fastapi: with and without FastExecutor, interleaved in one process, repeat 21, large = 5000 persons
 python 3.12.11, Apple M3 Max (16 cpus), Darwin 27.2.0, power: -InternalBattery-0 (id=38010979)	80%; AC attached; not charging present: true
-speedups git d62696c9307ff899b75f4837a289c9c7eb4ef2f6 (dirty), native extension: True
+speedups git a08549b6bd7a442bea19e2b2302c6aeee7d5e3b7 (dirty), native extension: True
 graphql-core 3.3.2 (index)
 graphql-core-speedups: 0.3.0 (file:///Users/eamigo/Documents/Work/graphql-core-speedups)
 fastapi: 0.165.0 (index)
@@ -12,8 +12,8 @@ speed-up = without median / with median; control = the with arm against itself
 
 | variant | workload | without median | with median | speed-up | without IQR % | with IQR % | control | execute_field without -> with | native |
 |---|---|---|---|---|---|---|---|---|---|
-| def + graphql_sync | large | 157.930 ms | 13.067 ms | 12.086× | 2.0 | 5.1 | 0.998× | 95001 -> 1 | True |
-| async def + graphql | large | 178.007 ms | 18.964 ms | 9.387× | 1.5 | 4.2 | 0.993× | 95001 -> 1 | True |
-| def + graphql_sync | small | 1.406 ms | 1.375 ms | 1.023× | 4.2 | 6.8 | 1.009× | 17 -> 1 | True |
-| async def + graphql | small | 1.281 ms | 1.221 ms | 1.049× | 6.7 | 3.4 | 0.980× | 17 -> 1 | True |
+| def + graphql_sync | large | 157.989 ms | 13.445 ms | 11.751× | 2.3 | 3.4 | 1.023× | 95001 -> 1 | True |
+| async def + graphql | large | 178.455 ms | 18.732 ms | 9.527× | 1.6 | 4.0 | 0.999× | 95001 -> 1 | True |
+| def + graphql_sync | small | 1.417 ms | 1.392 ms | 1.018× | 4.2 | 5.1 | 0.993× | 17 -> 1 | True |
+| async def + graphql | small | 1.288 ms | 1.250 ms | 1.030× | 3.7 | 4.7 | 1.009× | 17 -> 1 | True |
 

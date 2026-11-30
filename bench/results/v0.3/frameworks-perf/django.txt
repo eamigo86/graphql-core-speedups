@@ -1,6 +1,6 @@
 django: with and without FastExecutor, interleaved in one process, repeat 21, large = 5000 persons
 python 3.12.11, Apple M3 Max (16 cpus), Darwin 27.2.0, power: -InternalBattery-0 (id=38010979)	80%; AC attached; not charging present: true
-speedups git d62696c9307ff899b75f4837a289c9c7eb4ef2f6 (dirty), native extension: True
+speedups git a08549b6bd7a442bea19e2b2302c6aeee7d5e3b7 (dirty), native extension: True
 graphql-core 3.3.2 (index)
 graphql-core-speedups: 0.3.0 (file:///Users/eamigo/Documents/Work/graphql-core-speedups)
 django: 6.1.3 (index)
@@ -9,8 +9,8 @@ speed-up = without median / with median; control = the with arm against itself
 
 | variant | workload | without median | with median | speed-up | without IQR % | with IQR % | control | execute_field without -> with | native |
 |---|---|---|---|---|---|---|---|---|---|
-| sync view + graphql_sync | large | 160.115 ms | 15.265 ms | 10.489× | 1.6 | 4.0 | 1.001× | 95001 -> 1 | True |
-| async view + graphql | large | 177.301 ms | 21.532 ms | 8.234× | 1.6 | 3.0 | 1.015× | 95001 -> 1 | True |
-| sync view + graphql_sync | small | 679.512 µs | 645.680 µs | 1.052× | 3.0 | 1.3 | 1.000× | 17 -> 1 | True |
-| async view + graphql | small | 894.507 µs | 841.926 µs | 1.062× | 4.0 | 3.1 | 0.964× | 17 -> 1 | True |
+| sync view + graphql_sync | large | 157.843 ms | 15.353 ms | 10.281× | 2.0 | 2.9 | 0.999× | 95001 -> 1 | True |
+| async view + graphql | large | 177.558 ms | 21.313 ms | 8.331× | 2.5 | 4.7 | 0.995× | 95001 -> 1 | True |
+| sync view + graphql_sync | small | 676.220 µs | 648.996 µs | 1.042× | 2.3 | 2.0 | 1.014× | 17 -> 1 | True |
+| async view + graphql | small | 897.182 µs | 858.735 µs | 1.045× | 4.3 | 4.4 | 0.996× | 17 -> 1 | True |
 
