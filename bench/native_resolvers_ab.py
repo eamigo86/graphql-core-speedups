@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+from functools import partial
 from pathlib import Path
 
 from graphql_core_speedups import FastExecutor
@@ -51,9 +52,9 @@ def main() -> None:
         gc.freeze()
         m = measure_interleaved(
             {
-                "delegating": lambda: case.execute(Delegating),
-                "native": lambda: case.execute(FastExecutor),
-                "control": lambda: case.execute(FastExecutor),
+                "delegating": partial(case.execute, Delegating),
+                "native": partial(case.execute, FastExecutor),
+                "control": partial(case.execute, FastExecutor),
             },
             repeat=args.repeat,
             min_sample_s=case.min_sample_s,
@@ -61,7 +62,8 @@ def main() -> None:
         gc.unfreeze()
         d, n, c = m["delegating"], m["native"], m["control"]
         lines.append(
-            f"| {name} | {_fmt(d.median_s)} | {_fmt(n.median_s)} | {d.median_s / n.median_s:.3f}{_X} "
+            f"| {name} | {_fmt(d.median_s)} | {_fmt(n.median_s)} "
+            f"| {d.median_s / n.median_s:.3f}{_X} "
             f"| {d.iqr_pct:.1f} | {n.iqr_pct:.1f} | {n.median_s / c.median_s:.3f}{_X} |"
         )
     args.out.parent.mkdir(parents=True, exist_ok=True)
