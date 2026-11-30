@@ -40,19 +40,20 @@ Set in `Cargo.toml`.
 
   | Case | Plain median | Fast median | Speed-up | Plain IQR % | Fast IQR % |
   |------|-------------:|------------:|---------:|------------:|-----------:|
-  | small, document reused | 47.394 µs | 11.532 µs | 4.11× | 1.8 | 1.8 |
-  | small-fresh, parsed on every call | 124.018 µs | 81.885 µs | 1.51× | 1.6 | 2.6 |
-  | large, document reused | 151.930 ms | 10.046 ms | 15.12× | 2.7 | 7.2 |
-  | large-fresh, parsed on every call | 153.390 ms | 10.242 ms | 14.98× | 2.1 | 6.6 |
-  | introspection (fallback) | 1223.657 ms | 813.826 ms | 1.50× | 1.9 | 2.1 |
-  | mixed | 150.706 ms | 15.660 ms | 9.62× | 2.4 | 122.4 |
-  | mixed-marked | 149.363 ms | 7.896 ms | 18.92× | 2.0 | 17.2 |
+  | small, document reused | 48.573 µs | 12.045 µs | 4.03× | 1.6 | 1.9 |
+  | small-fresh, parsed on every call | 126.033 µs | 92.371 µs | 1.36× | 1.3 | 2.4 |
+  | large, document reused | 154.639 ms | 10.517 ms | 14.70× | 2.4 | 5.8 |
+  | large-fresh, parsed on every call | 155.981 ms | 10.428 ms | 14.96× | 2.2 | 7.6 |
+  | introspection (fallback) | 1220.326 ms | 830.044 ms | 1.47× | 1.2 | 1.7 |
+  | mixed | 151.869 ms | 34.948 ms | 4.35× | 1.7 | 58.5 |
+  | mixed-marked | 152.849 ms | 8.262 ms | 18.50× | 3.3 | 2.9 |
 
-  `mixed` has a fast IQR of 122.4 % on this run and is not reliable.
+  `mixed` has a fast IQR of 58.5 % on this run and is not reliable. `small-fresh` is 1.36× (1.51× before the
+  AST-equality verification; see [Limitations](usage/limitations.md#plans-are-shared-by-documents-with-the-same-text)).
 - **Measured in every framework, with and without `FastExecutor`** (interleaved, control arm,
   `bench/results/v0.3/frameworks-perf/`; see [0.3.0 results](v0.3/results.md)). Large responses gain
-  8.234–18.199× where the native path applies; small web queries 1.022–1.090×; Strawberry as shipped
-  0.982–1.009× (no native path); django-graphex 4.4.0 1.006× large (no native path), and 1.644× with the
+  8.331–17.275× where the native path applies; small web queries 1.015–1.056×; Strawberry as shipped
+  0.979–1.014× (no native path); django-graphex 4.4.0 0.995× large (no native path), and 1.667× with the
   unreleased markers PR; Graphene is not compatible. Middleware disables the native path.
 - **Fixed: a swapped resolver or a changed argument default is seen on called fields.** The plan snapshots
   a custom resolver and the arguments coerced once, but 0.2.0's `execute_field` read both live. For a field

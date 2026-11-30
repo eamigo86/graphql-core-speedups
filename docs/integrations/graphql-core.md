@@ -61,8 +61,8 @@ Versions: graphql-core 3.3.2, graphql-core-speedups 0.1.0 (released) and 0.2.0 (
 `feat/framework-reach` branch, unreleased).
 
 **0.3.0 measurement (unreleased).** Timed with and without `FastExecutor`, interleaved, large = 5,000
-persons ([0.3.0 results](../v0.3/results.md)): `execute_sync` 18.199× large, 4.129× small, 9.651× mixed;
-`execute` (async) 12.543× large, 1.930× small, 8.051× mixed. Native in every row.
+persons ([0.3.0 results](../v0.3/results.md)): `execute_sync` 17.275× large, 3.954× small, 9.407× mixed;
+`execute` (async) 12.448× large, 1.919× small, 7.822× mixed. Native in every row.
 
 !!! info "Async"
     `await graphql(...)` and `execute(...)` accept `executor_class=FastExecutor` too. With 0.1.0 they ran

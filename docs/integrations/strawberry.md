@@ -75,10 +75,10 @@ large = 5,000 persons ([0.3.0 results](../v0.3/results.md)):
 
 | Variant | Large | Small | Mixed | Native |
 |---------|------:|------:|------:|:------:|
-| (a) as shipped, `execute_sync` | 0.992× | 1.008× | 1.009× | no |
-| (a) as shipped, `execute` (async) | 0.994× | 0.982× | 0.983× | no |
-| (b) markers applied by the harness, `execute_sync`: **potential, not Strawberry's current behaviour** | 17.729× | 1.064× | 5.783× | yes |
-| (b) the same, `execute` (async) | 17.382× | 1.064× | 5.762× | yes |
+| (a) as shipped, `execute_sync` | 0.994× | 0.998× | 0.997× | no |
+| (a) as shipped, `execute` (async) | 0.998× | 1.014× | 0.979× | no |
+| (b) markers applied by the harness, `execute_sync`: **potential, not Strawberry's current behaviour** | 16.963× | 1.056× | 5.749× | yes |
+| (b) the same, `execute` (async) | 16.927× | 1.045× | 5.594× | yes |
 
 Strawberry gains nothing until it marks its resolvers and hook. Row (b) is a simulation: the harness set the
 markers; Strawberry does not.

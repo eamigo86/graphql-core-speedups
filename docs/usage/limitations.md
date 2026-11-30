@@ -69,6 +69,10 @@ document is not reused across requests through the text keys (the same document 
 without locations (`parse(..., no_location=True)`, an AST built in code) are keyed by node identity, as
 before, and gain nothing.
 
+The verification has a measured cost: in the 0.3.0 measurement `small-fresh` (a small query parsed on every call)
+is 1.36× against plain graphql-core, where it was 1.51× before the AST-equality check; `small` (the document
+reused) is 4.03×. Large responses are unaffected (`large-fresh` 14.96×). See [0.3.0 results](../v0.3/results.md).
+
 ## Known limitation: a resolver swapped during a completion
 
 The checks above run the first time the walk reaches a called field in the completion of a root field. A

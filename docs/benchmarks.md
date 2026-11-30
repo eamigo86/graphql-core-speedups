@@ -21,21 +21,21 @@ are in [v0.1 results](v0.1/results.md).
 The final 0.3.0 measurement times every framework with and without `FastExecutor`, interleaved, with a
 control arm. The summary table, the library cases, the commands and the limits are in
 [0.3.0 results](v0.3/results.md); the recorded files are in `bench/results/v0.3/`. In short: large responses
-gain 8.234–18.199× where the native path applies, small web queries 1.022–1.090×, and Strawberry and
-django-graphex 4.4.0 gain nothing (0.982–1.009×) until they mark their resolvers.
+gain 8.331–17.275× where the native path applies, small web queries 1.015–1.056×, and Strawberry and
+django-graphex 4.4.0 gain nothing (0.968–1.014×) until they mark their resolvers.
 
 `bench.compare --repeat 21` (`bench/results/v0.3/compare-3.3.2.json`), same machine, which was under load
-from other processes:
+from other processes (load average 5.52 / 5.11 / 4.88 at the start of the run, 4.67 / 4.16 / 4.28 at the end), commit `a08549b`:
 
 | Workload | Faster than plain graphql-core |
 |----------|-------------------------------:|
-| Large response (issue #189, 5,000 persons) | 15.12× |
-| Small query (one person, 17 fields) | 4.11× |
-| Small query, parsed on every call (`small-fresh`) | 1.51× |
-| Large response, parsed on every call (`large-fresh`) | 14.98× |
-| Large query, custom resolver on `Person.name` and `Pet.name` (`mixed`) | 9.62× (fast IQR 122.4 %, not reliable) |
-| The same resolvers marked as attribute reads (`mixed-marked`) | 18.92× |
-| Introspection (now runs in the native walk) | 1.50× |
+| Large response (issue #189, 5,000 persons) | 14.70× |
+| Small query (one person, 17 fields) | 4.03× |
+| Small query, parsed on every call (`small-fresh`) | 1.36× |
+| Large response, parsed on every call (`large-fresh`) | 14.96× |
+| Large query, custom resolver on `Person.name` and `Pet.name` (`mixed`) | 4.35× (fast IQR 58.5 %, not reliable) |
+| The same resolvers marked as attribute reads (`mixed-marked`) | 18.50× |
+| Introspection (now runs in the native walk) | 1.47× |
 
 ## 0.2.0 (unreleased)
 

@@ -34,12 +34,12 @@ commands and the limits are in [0.3.0 results](v0.3/results.md):
 
 | Entry point | Large (5,000 persons) | Small (one person) |
 |-------------|----------------------:|-------------------:|
-| graphql-core `execute_sync` / `execute` (async) | 18.199× / 12.543× | 4.129× / 1.930× |
-| Ariadne `graphql_sync` / `graphql` (async) | 16.969× / 11.979× | 1.090× / 1.077× |
-| FastAPI, Litestar, Django (sync and async handlers) | 8.234–14.511× | 1.022–1.062× |
-| Strawberry, as shipped | 0.992× / 0.994× (no native path) | 1.008× / 0.982× |
-| django-graphex 4.4.0 (PyPI) | 1.006× (no native path) | 0.996× |
-| django-graphex with markers (unreleased PR) | 1.644× | 1.037× |
+| graphql-core `execute_sync` / `execute` (async) | 17.275× / 12.448× | 3.954× / 1.919× |
+| Ariadne `graphql_sync` / `graphql` (async) | 17.004× / 11.878× | 1.054× / 1.055× |
+| FastAPI, Litestar, Django (sync and async handlers) | 8.331–14.415× | 1.015–1.045× |
+| Strawberry, as shipped | 0.994× / 0.998× (no native path) | 0.998× / 1.014× |
+| django-graphex 4.4.0 (PyPI) | 0.995× (no native path) | 0.968× |
+| django-graphex with markers (unreleased PR) | 1.667× | 1.040× |
 
 Small queries in web frameworks gain little because parsing and validation dominate.
 

@@ -6,7 +6,7 @@ models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same ran
 
 !!! warning "No speed-up with django-graphex 4.4.0"
     With the released django-graphex 4.4.0 the native path is **not** reached, with `graphql-core-speedups`
-    0.1.0, 0.2.0 or 0.3.0 (unreleased): 1.006× large, 0.996× small, `execute_field` 2002 → 2002. Its resolvers and its `is_awaitable` hook carry no
+    0.1.0, 0.2.0 or 0.3.0 (unreleased): 0.995× large, 0.968× small, `execute_field` 2002 → 2002. Its resolvers and its `is_awaitable` hook carry no
     [markers](../usage/markers.md), which 0.2.0 needs. A separate django-graphex pull request adds them; it is
     not part of 4.4.0, and until a django-graphex release contains it, the outcome below does not change.
     See [What reaches the native path](#what-reaches-the-native-path). The steps below are safe to follow:
@@ -161,19 +161,19 @@ observations above stand for users of 4.4.0.
 
 ### Measured with the markers (0.3.0, both unreleased)
 
-`graphql-core-speedups` 0.3.0 (unreleased) with django-graphex from the markers branch (commit `b2da6d0`),
+`graphql-core-speedups` 0.3.0 (unreleased) with django-graphex from the markers branch (commit `f70e895`),
 through the real `GraphQLView` with `middleware=[]`, a model schema in in-memory SQLite, timed with and without
 `FastExecutor`, interleaved ([0.3.0 results](../v0.3/results.md)). Custom resolvers are called natively, so
 the whole model schema is native, `execute_field` 2002 → 1:
 
 | Workload | Without | With | Speed-up |
 |----------|--------:|-----:|---------:|
-| Large (5,000 persons) | 8.336 ms | 5.072 ms | 1.644× |
-| Small | 1.304 ms | 1.257 ms | 1.037× |
-| Mixed | 8.409 ms | 5.064 ms | 1.661× |
+| Large (5,000 persons) | 8.470 ms | 5.082 ms | 1.667× |
+| Small | 1.321 ms | 1.270 ms | 1.040× |
+| Mixed | 8.449 ms | 5.044 ms | 1.675× |
 
 The gain is small compared with the library's because the ORM and the view dominate. django-graphex's own
-playground benchmark (CPython 3.14.0, Django 6.0.8, GC enabled, 11 recorded rounds) gives 1.10× on its large
+playground benchmark (CPython 3.14.0, Django 6.0.8, GC enabled, 11 recorded rounds; **measured on the earlier commit `d62696c`, re-run pending**) gives 1.10× on its large
 query with `middleware=[]` (29.774 ms → 27.031 ms; `execute_field` 1143 → 1) and 1.01× on its small one.
 **With django-graphex's default 3 middleware entries there is no native path at all**: middleware disables it
 (`failing conditions: ['no middleware']`), large 0.98× and small 1.01×, `execute_field` 1143 → 1143.

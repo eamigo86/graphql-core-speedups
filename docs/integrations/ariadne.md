@@ -76,10 +76,10 @@ Versions: ariadne 1.1.1, graphql-core 3.3.2, graphql-core-speedups 0.1.0 (releas
 
 | Entry point | Large | Small | Mixed |
 |-------------|------:|------:|------:|
-| `graphql_sync` | 16.969× | 1.090× | 8.784× |
-| `graphql` (async) | 11.979× | 1.077× | 7.427× |
+| `graphql_sync` | 17.004× | 1.054× | 8.696× |
+| `graphql` (async) | 11.878× | 1.055× | 7.354× |
 
-Small queries gain little because parsing and validation dominate (610.233 µs without `FastExecutor`). With
+Small queries gain little because parsing and validation dominate (615.218 µs without `FastExecutor`). With
 0.3.0, custom resolvers on `Person.name` and `Pet.name` (`mixed`) stay in the native walk.
 
 !!! tip "Keep fields on the default resolver"

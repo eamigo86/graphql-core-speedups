@@ -24,12 +24,12 @@ was **not** reached, `FastExecutor` was still accepted and the response was iden
 
     | Framework | Entry point | Large | Small |
     |-----------|-------------|------:|------:|
-    | Django 6.1.3 | sync view + `graphql_sync` | 10.489× | 1.052× |
-    | Django 6.1.3 | async view + `graphql` | 8.234× | 1.062× |
-    | FastAPI 0.165.0 | `def` + `graphql_sync` | 12.086× | 1.023× |
-    | FastAPI 0.165.0 | `async def` + `graphql` | 9.387× | 1.049× |
-    | Litestar 2.25.0 | sync + `sync_to_thread` | 14.511× | 1.022× |
-    | Litestar 2.25.0 | async + `graphql` | 10.720× | 1.045× |
+    | Django 6.1.3 | sync view + `graphql_sync` | 10.281× | 1.042× |
+    | Django 6.1.3 | async view + `graphql` | 8.331× | 1.045× |
+    | FastAPI 0.165.0 | `def` + `graphql_sync` | 11.751× | 1.018× |
+    | FastAPI 0.165.0 | `async def` + `graphql` | 9.527× | 1.030× |
+    | Litestar 2.25.0 | sync + `sync_to_thread` | 14.415× | 1.015× |
+    | Litestar 2.25.0 | async + `graphql` | 10.784× | 1.035× |
 
     Small queries gain little because parsing and validation dominate; async gains less than sync.
 
@@ -121,7 +121,7 @@ A synchronous view is all it takes:
     ]
     ```
 
-    No native path with django-graphex 4.4.0 (also with 0.2.0 and 0.3.0, which need markers it does not have; 1.006× large). The full
+    No native path with django-graphex 4.4.0 (also with 0.2.0 and 0.3.0, which need markers it does not have; 0.995× large). The full
     story, including the settings and the checks, is in [django-graphex](django-graphex.md).
 
 ### Async views
