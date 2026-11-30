@@ -227,6 +227,37 @@ fast arm, which grows by the cost of the resolver calls. django-graphex `mixed` 
   measurements of the same case, taken by different scripts; the cause of the gap was not investigated. Do not
   mix them.
 
+## Linux x86-64 (GitHub-hosted runners)
+
+Three manual runs of `.github/workflows/bench.yml` on `main` at `80b0238` (the 0.3.0 code, with Python 3.10+
+support and the cp312-abi3 build: `MATURIN_PEP517_ARGS` selects `abi3-py312`, as shown in each run's log),
+CPython 3.12.16, graphql-core 3.3.2, `bench.compare` with its default settings. Each run got a different shared
+4-vCPU runner. Speed-ups marked * have an arm whose IQR is above 10 %:
+
+| Run | CPU | large | small | small-fresh | large-fresh | mixed | mixed-marked | fallback |
+|-----|-----|------:|------:|------------:|------------:|------:|-------------:|---------:|
+| 46486341318 | AMD EPYC 9V45 | 11.98×* | 4.46× | 1.37× | 15.43× | 9.92× | 3.01×* | 1.66×* |
+| 46486352790 | AMD EPYC 9V45 | 13.67× | 4.42× | 1.40× | 10.41×* | 2.46×* | 19.60×* | 1.37× |
+| 46486363745 | AMD EPYC 7763 | 17.34× | 3.86× | 1.34× | 13.46× | 9.45×* | 17.67×* | 1.16×* |
+
+Sources: `bench/results/v0.3/linux/run-*/compare.json` and `machine.txt` (plus `overhead-introspection.txt`
+and `headroom-large.txt` from the same runs).
+
+- **Same shape as on the M3 Max.** Large 12.0–17.3× (14.70× there), small 3.86–4.46× (4.03×), small-fresh
+  1.34–1.40× (1.36×), large-fresh 10.4–15.4× (14.96×). The 0.1.1 Linux baseline had large 14.7–18.0× and
+  small 4.3–4.6× on the same kind of runners
+  ([v0.1 results](../v0.1/results.md#linux-x86-64-github-hosted-runners)).
+- **`mixed` gains about 9.9× where it is readable** (run 46486341318, IQRs at most 2.7 %), against about
+  1.5× in the 0.1.1 baseline: custom-resolver fields are no longer an all-or-nothing fallback (0.2.0) and
+  are called from the native walk (0.3.0). The other runs' `mixed` and every `mixed-marked` reading are too
+  noisy to quote.
+- **The fallback is still hard to judge on these runners.** Run 46486352790 is the only clean reading
+  (1.37×, IQRs at most 2.6 %); the others are bimodal, as in 0.1.1. The `introspection` target (5×) is a
+  MISS, as on the M3 Max.
+- **Shared runners.** Absolute medians differ by up to 2× between runners (`small` plain 54 µs on the EPYC
+  9V45 runners, 109 µs on the EPYC 7763 one); only the speed-ups within one run compare. The small-query
+  change of `80b0238` (the document's identity key built once per execution) cannot be resolved here.
+
 ## How it was measured
 
 - **Harness:** `bench/frameworks_perf.py`. Per workload it first checks that the results with and without
@@ -281,9 +312,10 @@ git -C /Users/eamigo/Documents/Work/django-graphex worktree remove --force \
 
 ## Limits
 
-- **One machine.** Linux is not re-measured for 0.3.0 (not measured). The 0.1.1 Linux baseline is in
-  [v0.1 results](../v0.1/results.md#linux-x86-64-github-hosted-runners). Other CPython versions are not
-  measured, except the playground on 3.14.0.
+- **One machine for the framework table.** The library cases are also measured on Linux x86-64
+  (GitHub-hosted runners, see [above](#linux-x86-64-github-hosted-runners)); the per-framework table is
+  not. Other CPython versions are not measured, except the playground on 3.14.0, and Python 3.10 and 3.11
+  are tested but not benchmarked.
 - **Machine load.** The laptop was not idle: the load average was 5.52 / 5.11 / 4.88 at the start and
   4.67 / 4.16 / 4.28 at the end, from unrelated system processes. The interleaving and the control arm
   absorb most of it, but absolute medians are not reproducible to the last digit; IQRs are recorded in the files.
