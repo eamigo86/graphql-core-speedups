@@ -6,10 +6,13 @@ import asyncio
 import inspect
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Mapping
+import types
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping
 from decimal import Decimal
 from enum import Enum
-from typing import Any
+from functools import partial
+from typing import Any, TypeGuard
 
 import graphql
 import graphql_core_speedups.executor as executor_module
@@ -27,6 +30,7 @@ from graphql.execution.middleware import MiddlewareManager
 from graphql_core_speedups import FastExecutor
 
 from bench import large_response, small_query
+from tests.upstream import native_probe
 
 SDL = """
 enum Color { RED GREEN }
@@ -577,19 +581,20 @@ def test_leaf_list_alone_does_not_keep_the_hook(monkeypatch: pytest.MonkeyPatch)
     schema = make_schema()
     node = schema.get_type("Node")
     node.fields["s"].resolve = lambda src, info: src["s"]  # type: ignore[union-attr]
+    node.fields["ints"].resolve = lambda src, info: src["ints"]  # type: ignore[union-attr]
     created = capture_executors(monkeypatch)
     run(schema, "{ node { s ints } }", {"node": {"s": "x", "ints": [1, 2]}})
     assert created
     assert all(has_core_hooks(e) for e in created)
 
 
-def test_async_and_middleware_are_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Async resolvers and middleware disable the native path and drop the hook."""
+def test_middleware_is_swapped_and_async_execution_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Middleware disables the native path and drops the hook; async execution keeps both."""
     created = capture_executors(monkeypatch)
     test_async_execution_matches()
     test_middleware()
     assert len(created) == 2  # one FastExecutor per scenario
-    assert all(has_core_hooks(e) for e in created)
+    assert [has_core_hooks(e) for e in created] == [False, True]
 
 
 def test_subclass_overriding_a_hook_is_never_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1108,7 +1113,11 @@ def test_subclass_overriding_a_non_hook_method_is_swapped(monkeypatch: pytest.Mo
 
 
 def test_strawberry_shaped_subclass_is_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A non-sentinel is_awaitable (as Strawberry passes) makes a subclass non-native, swapped."""
+    """An unmarked custom is_awaitable (as Strawberry passes) makes a subclass non-native."""
+
+    def custom_is_awaitable(value: Any) -> TypeGuard[Awaitable[Any]]:
+        """Tell whether a value is awaitable, as a framework's own hook would."""
+        return graphql.pyutils.is_awaitable(value)
 
     class Mine(FastExecutor):
         """A subclass that only changes how resolve infos are built."""
@@ -1125,7 +1134,7 @@ def test_strawberry_shaped_subclass_is_swapped(monkeypatch: pytest.MonkeyPatch) 
         document,
         TREE,
         executor_class=Mine,
-        is_awaitable=graphql.pyutils.is_awaitable,
+        is_awaitable=custom_is_awaitable,
     )
     assert isinstance(mine, ExecutionResult)
     assert mine.formatted == plain.formatted
@@ -1175,3 +1184,1379 @@ def test_mixin_behind_fast_executor_sees_every_object_completion(
     assert calls[0] == 2
     hook = type(created[0]).__dict__["complete_object_value"]
     assert hook is Counting.__dict__["complete_object_value"]
+
+
+MIXED_SDL = """
+interface Animal { name: String }
+type Dog implements Animal { name: String bark: Int }
+type Kid { n: Int }
+type Item {
+  id: Int label: String nn: String! tag(prefix: String): String
+  kid: Kid pet: Animal kids: [Kid!]! other: String
+}
+type Query { item: Item items: [Item] strict: Item! }
+"""
+
+
+def mixed_schema(resolvers: Mapping[str, Callable[..., Any]]) -> GraphQLSchema:
+    """Build the mixed schema with custom resolvers on some fields.
+
+    Args:
+        resolvers: Resolver functions by ``Type.field`` name.
+
+    Returns:
+        The schema.
+    """
+    schema = build_schema(MIXED_SDL)
+    for name, resolver in resolvers.items():
+        type_name, field_name = name.split(".")
+        schema.get_type(type_name).fields[field_name].resolve = resolver  # type: ignore[union-attr]
+    return schema
+
+
+def label_of(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+    """Resolve ``label`` from the ``id`` of its source.
+
+    Args:
+        source: The item.
+        info: The resolve info (unused).
+
+    Returns:
+        A label.
+    """
+    return f"L{source['id']}"
+
+
+ITEM = {"id": 7, "nn": "n", "kid": {"n": 1}, "kids": [{"n": 2}], "other": "o"}
+
+
+def test_mixed_object_delegates_only_the_custom_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plain fields of an object with a custom-resolver field are completed natively."""
+    schema = mixed_schema({"Item.label": label_of})
+    query = "{ item { id label nn kid { n } kids { n } } }"
+    result, executed = run_counting(schema, query, {"item": ITEM}, monkeypatch)
+    assert result.data == {
+        "item": {"id": 7, "label": "L7", "nn": "n", "kid": {"n": 1}, "kids": [{"n": 2}]}
+    }
+    assert executed == 2  # the root field and label; everything else is native
+
+
+def test_mixed_object_keeps_field_order_aliases_and_typename(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Delegated and native fields interleave in the response order graphql-core gives."""
+    schema = mixed_schema({"Item.label": label_of})
+    query = "{ item { b: other label id __typename again: label other } }"
+    result, executed = run_counting(schema, query, {"item": ITEM}, monkeypatch)
+    assert result.data is not None
+    assert list(result.data["item"]) == ["b", "label", "id", "__typename", "again", "other"]
+    assert executed == 3
+
+
+def test_mixed_object_reads_every_attribute_once() -> None:
+    """Native fields and the stock resolver of a delegated field read the source once each."""
+
+    def label(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Read ``id`` through the source, like a user resolver."""
+        return f"L{source.id}"
+
+    schema = mixed_schema({"Item.label": label, "Item.tag": lambda s, i, prefix=None: s.other})
+    query = '{ item { id label nn tag(prefix: "p") other } }'
+    result, log = run_logged(
+        schema, query, lambda lg: Tally(lg, item=Tally(lg, id=1, nn="x", other="o"))
+    )
+    assert result.errors is None
+    assert log == ["item", "id", "id", "nn", "other", "other"]
+
+
+def test_delegated_field_with_arguments_and_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A field with arguments goes through execute_field and gets its coerced arguments."""
+    schema = mixed_schema({"Item.tag": lambda s, i, prefix=None: f"{prefix}-{s['id']}"})
+    query = 'query($p: String) { item { id tag(prefix: $p) fixed: tag(prefix: "f") } }'
+    result, executed = run_counting(
+        schema, query, {"item": ITEM}, monkeypatch, variable_values={"p": "v"}
+    )
+    assert result.data == {"item": {"id": 7, "tag": "v-7", "fixed": "f-7"}}
+    assert executed == 3
+
+
+def test_delegated_abstract_field_completes_below_it_natively(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A field of an interface type is delegated, the runtime object under it is native."""
+    root = {"item": {**ITEM, "pet": {"__typename": "Dog", "name": "rex", "bark": 3}}}
+    schema = mixed_schema({})
+    result, executed = run_counting(
+        schema, "{ item { id pet { name ... on Dog { bark } } } }", root, monkeypatch
+    )
+    assert result.data == {"item": {"id": 7, "pet": {"name": "rex", "bark": 3}}}
+    assert executed == 2  # item and pet
+
+
+@pytest.mark.parametrize(
+    ("resolver", "root"),
+    [
+        (lambda s, i: 1 / 0, {"item": ITEM}),
+        (lambda s, i: None, {"item": ITEM}),
+        (lambda s, i: ValueError("returned"), {"item": ITEM}),
+    ],
+    ids=["raises", "none", "returned-exception"],
+)
+def test_nullable_delegated_error_is_a_null_field(
+    resolver: Callable[..., Any], root: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing custom field is null with an error; its native siblings are intact."""
+    schema = mixed_schema({"Item.label": resolver})
+    result, executed = run_counting(schema, "{ item { id label other } }", root, monkeypatch)
+    assert result.data is not None
+    assert result.data["item"]["id"] == 7
+    assert result.data["item"]["label"] is None
+    assert executed == 2
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["{ item { id nn other } }", "{ items { id nn other } }", "{ strict { id nn other } }"],
+)
+def test_non_null_delegated_error_propagates_like_graphql_core(
+    query: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-null custom field that fails nulls its parent, then the first nullable above."""
+    schema = mixed_schema({"Item.nn": lambda s, i: 1 / 0})
+    root = {"item": ITEM, "items": [ITEM, ITEM], "strict": ITEM}
+    result, _ = run_counting(schema, query, root, monkeypatch)
+    assert result.errors
+
+
+def test_non_null_delegated_error_stops_later_siblings() -> None:
+    """After a propagating error no later field is read or resolved."""
+    seen: list[str] = []
+
+    def boom(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Record the call, then fail."""
+        seen.append("nn")
+        raise ValueError("no")
+
+    def later(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Record the call."""
+        seen.append("label")
+        return "x"
+
+    schema = mixed_schema({"Item.nn": boom, "Item.label": later})
+    result, log = run_logged(
+        schema, "{ item { id nn label other } }", lambda lg: Tally(lg, item=Tally(lg, id=1))
+    )
+    assert result.data == {"item": None}
+    assert seen == ["nn", "nn"]  # once for the plain run, once for the fast run
+    assert log == ["item", "id"]
+
+
+def test_object_without_a_native_field_stays_in_graphql_core(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With only custom-resolver fields, no object is walked natively and every field runs."""
+    schema = mixed_schema({"Item.label": label_of, "Item.tag": lambda s, i, prefix=None: "t"})
+    result, executed = run_counting(
+        schema, '{ item { label tag(prefix: "p") } }', {"item": ITEM}, monkeypatch
+    )
+    assert result.data == {"item": {"label": "L7", "tag": "t"}}
+    assert executed == 3
+
+
+def test_mixed_operation_keeps_the_hook_but_all_custom_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The has-plan walk counts mixed objects, and still swaps all-custom operations."""
+    created = capture_executors(monkeypatch)
+    schema = mixed_schema({"Item.label": label_of})
+    run(schema, "{ item { id label } }", {"item": ITEM})
+    run(schema, "{ item { label } }", {"item": ITEM})
+    assert [has_core_hooks(e) for e in created] == [False, True]
+
+
+def test_mixed_objects_in_lists_and_nested() -> None:
+    """Mixed objects as list items and below other mixed objects match."""
+    schema = mixed_schema({"Item.label": label_of})
+    root = {"items": [ITEM, None, {**ITEM, "id": 8}], "item": ITEM}
+    run(schema, "{ items { id label kid { n } } item { label other kids { n } } }", root)
+
+
+# --- awaitables and is_awaitable hooks ---------------------------------------------------------
+
+
+class Later:
+    """An awaitable that is not a coroutine: it settles after one loop turn."""
+
+    def __init__(self, value: object, log: list[str] | None = None, name: str = "") -> None:
+        """Store what to settle with.
+
+        Args:
+            value: The result; an exception instance is raised instead of returned.
+            log: Where to record that the awaitable ran, if given.
+            name: The name recorded.
+        """
+        self.value, self.log, self.name = value, log, name
+
+    def __await__(self) -> Generator[Any, None, Any]:
+        """Wait one loop turn, record the run, then return or raise the value.
+
+        Returns:
+            The value.
+
+        Raises:
+            BaseException: The value, when it is an exception.
+        """
+        yield from asyncio.sleep(0).__await__()
+        if self.log is not None:
+            self.log.append(f"awaited {self.name}")
+        if isinstance(self.value, BaseException):
+            raise self.value
+        return self.value
+
+
+def marked_hook() -> Callable[[Any], TypeGuard[Awaitable[Any]]]:
+    """Build an ``is_awaitable`` hook carrying the marker of a builtin-skipping hook.
+
+    Returns:
+        The hook, which also records the type of every value it is asked about in ``seen``.
+    """
+    seen: list[type] = []
+
+    def hook(value: Any) -> TypeGuard[Awaitable[Any]]:
+        """Tell whether a value is awaitable, like graphql-core does."""
+        seen.append(type(value))
+        return graphql.pyutils.is_awaitable(value)
+
+    hook.__graphql_speedups__ = ("is_awaitable", "builtins_not_awaitable")  # type: ignore[attr-defined]
+    hook.seen = seen  # type: ignore[attr-defined]
+    return hook
+
+
+@pytest.fixture
+def probe() -> Iterator[Callable[[], dict[str, int]]]:
+    """Count native usage for one test.
+
+    Yields:
+        A function returning the counters accumulated since the test started.
+    """
+    native_probe.install()
+    before = native_probe.snapshot()
+    yield lambda: {k: v - before[k] for k, v in native_probe.snapshot().items()}
+    native_probe.uninstall()
+
+
+def run_async(
+    schema: GraphQLSchema,
+    query: str,
+    build: Callable[[list[str]], object],
+    hook: Callable[[Any], TypeGuard[Awaitable[Any]]] | None = None,
+) -> tuple[ExecutionResult, list[str]]:
+    """Run ``graphql.execute`` plainly and with FastExecutor; require equal results and logs.
+
+    The context value is the log: resolvers and ``Later`` values append to it, and the loop is
+    given time to settle background work before the log is read.
+
+    Args:
+        schema: The schema.
+        query: The query text.
+        build: Builds fresh root data, given the log.
+        hook: The ``is_awaitable`` hook for both executors, or None for graphql-core's own.
+
+    Returns:
+        The FastExecutor result and its log.
+    """
+    document = parse(query)
+
+    async def go(fast: bool) -> tuple[ExecutionResult, list[str]]:
+        """Execute once on fresh data."""
+        log: list[str] = []
+        extra: dict[str, Any] = {"executor_class": FastExecutor} if fast else {}
+        if hook is not None:
+            extra["is_awaitable"] = hook
+        result = graphql.execute(schema, document, build(log), context_value=log, **extra)
+        if inspect.isawaitable(result):
+            result = await result
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return result, log
+
+    plain, plain_log = asyncio.run(go(False))
+    fast, fast_log = asyncio.run(go(True))
+    assert fast.formatted == plain.formatted
+    assert errors_of(fast) == errors_of(plain)
+    assert fast_log == plain_log
+    return fast, fast_log
+
+
+def test_async_execute_runs_plain_fields_natively(
+    probe: Callable[[], dict[str, int]],
+) -> None:
+    """execute() (graphql-core's own hook) no longer disables the native path."""
+    result, _ = run_async(make_schema(), "{ node { s i nodes { s } } }", lambda log: TREE)
+    assert result.errors is None
+    assert probe()["eligible_executors"] == 1
+    assert probe()["native_completions"] > 0
+
+
+def test_marked_hook_is_native_and_skips_builtins(probe: Callable[[], dict[str, int]]) -> None:
+    """A marked hook is native and is never asked about exact builtin values."""
+    hook, plain_hook = marked_hook(), marked_hook()
+    document = parse("{ node { s i f b nodes { s ints } node { s } } }")
+    schema = make_schema()
+    plain = graphql.execute(schema, document, TREE, is_awaitable=plain_hook)
+    result = graphql.execute(schema, document, TREE, is_awaitable=hook, executor_class=FastExecutor)
+    assert isinstance(result, ExecutionResult)
+    assert isinstance(plain, ExecutionResult)
+    assert result.formatted == plain.formatted
+    assert probe()["eligible_executors"] == 1
+    assert probe()["native_completions"] > 0
+    # graphql-core itself asks about the root field's dicts; the walk asks about nothing below.
+    assert set(hook.seen) <= {dict}  # type: ignore[attr-defined]
+    assert len(hook.seen) < len(plain_hook.seen)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        ["is_awaitable", "builtins_not_awaitable"],
+        ("is_awaitable", "builtins_awaitable"),
+        ("is_awaitable",),
+        ("is_awaitable", "builtins_not_awaitable", "extra"),
+        "builtins_not_awaitable",
+        None,
+    ],
+    ids=["list", "wrong-value", "short", "long", "str", "none"],
+)
+def test_unmarked_or_malformed_hook_stays_non_native(
+    marker: object, probe: Callable[[], dict[str, int]]
+) -> None:
+    """Only the exact marker makes a custom hook eligible; anything else is graphql-core's."""
+
+    def hook(value: Any) -> TypeGuard[Awaitable[Any]]:
+        """Tell whether a value is awaitable."""
+        return graphql.pyutils.is_awaitable(value)
+
+    hook.__graphql_speedups__ = marker  # type: ignore[attr-defined]
+    document = parse("{ node { s i } }")
+    plain = graphql.execute(make_schema(), document, TREE, is_awaitable=hook)
+    result = graphql.execute(
+        make_schema(), document, TREE, is_awaitable=hook, executor_class=FastExecutor
+    )
+    assert isinstance(result, ExecutionResult)
+    assert isinstance(plain, ExecutionResult)
+    assert result.formatted == plain.formatted
+    assert probe()["eligible_executors"] == 0
+    assert probe()["native_completions"] == 0
+
+
+def test_str_subclass_marker_is_not_the_marker() -> None:
+    """The marker is validated by exact type, so a str subclass with the right text is rejected."""
+
+    class Text(str):
+        """A str subclass."""
+
+    def hook(value: Any) -> TypeGuard[Awaitable[Any]]:
+        """Tell whether a value is awaitable."""
+        return graphql.pyutils.is_awaitable(value)
+
+    hook.__graphql_speedups__ = (Text("is_awaitable"), "builtins_not_awaitable")  # type: ignore[attr-defined]
+    document = parse("{ node { s } }")
+    created: list[FastExecutor] = []
+    original = FastExecutor.__init__
+
+    def spy(self: FastExecutor, *args: Any, **kwargs: Any) -> None:
+        """Build the executor and record it."""
+        original(self, *args, **kwargs)
+        created.append(self)
+
+    FastExecutor.__init__ = spy  # type: ignore[method-assign]
+    try:
+        graphql.execute(
+            make_schema(), document, TREE, is_awaitable=hook, executor_class=FastExecutor
+        )
+    finally:
+        FastExecutor.__init__ = original  # type: ignore[method-assign]
+    assert not created[0]._fast
+
+
+AWAITABLE_QUERY = "{ node { i s nn node { s } nodes { s } } }"
+
+
+@pytest.mark.parametrize("hook", [None, "marked"], ids=["default", "marked"])
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"i": Later(1), "s": Later("a"), "nn": Later("n")},
+        {"i": Later(ValueError("bad")), "s": Later(None), "nn": "n"},
+        {"i": 1, "s": "a", "nn": Later(ValueError("fatal"))},
+        {"i": 1, "s": "a", "nn": Later(None)},
+        {"i": Later("not an int"), "s": 3, "nn": "n", "node": Later({"s": Later("deep")})},
+        {"nn": "n", "node": Later({"s": Later(ValueError("deep"))}), "nodes": Later([{"s": "x"}])},
+        {"nn": "n", "nodes": [Later({"s": "a"}), {"s": Later("b")}, None, Later(None)]},
+        {"nn": "n", "nodes": [Later(ValueError("item")), {"s": "b"}]},
+    ],
+    ids=[
+        "values",
+        "errors-and-null",
+        "non-null-error",
+        "non-null-none",
+        "bad-leaf-and-nested",
+        "nested-error",
+        "list-items",
+        "item-error",
+    ],
+)
+def test_awaitable_attribute_values_complete_like_graphql_core(
+    data: dict[str, object], hook: str | None, probe: Callable[[], dict[str, int]]
+) -> None:
+    """Awaitables at field slots and list items give graphql-core's result, errors and reads."""
+    result, _ = run_async(
+        make_schema(),
+        AWAITABLE_QUERY,
+        lambda log: {"node": copy_awaitables(data)},
+        marked_hook() if hook else None,
+    )
+    assert result.data is not None
+    assert probe()["native_completions"] > 0
+
+
+def copy_awaitables(value: object) -> object:
+    """Copy plain data, rebuilding every ``Later`` so each run owns fresh awaitables.
+
+    Args:
+        value: Dicts, lists, ``Later`` values and scalars.
+
+    Returns:
+        An equal structure whose awaitables have not been awaited.
+    """
+    if isinstance(value, Later):
+        return Later(copy_awaitables(value.value), value.log, value.name)
+    if isinstance(value, dict):
+        return {k: copy_awaitables(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [copy_awaitables(v) for v in value]
+    return value
+
+
+def test_coroutine_values_and_attribute_calls_complete_like_graphql_core() -> None:
+    """Real coroutines as attribute values, and callables returning them, are awaited."""
+
+    async def value(result: Any) -> Any:
+        """Return ``result`` after a loop turn."""
+        await asyncio.sleep(0)
+        return result
+
+    class Source:
+        """An attribute-style source with a coroutine attribute and a coroutine method."""
+
+        def __init__(self) -> None:
+            """Create the coroutine."""
+            self.s = value("attr")
+
+        def i(self, info: GraphQLResolveInfo[Any]) -> Awaitable[int]:
+            """Return a coroutine, as an async method would."""
+            return value(len(info.field_name))
+
+    result, _ = run_async(make_schema(), "{ node { s i } }", lambda log: {"node": Source()})
+    assert result.data == {"node": {"s": "attr", "i": 1}}
+
+
+def async_item_schema(log_name: str = "label") -> GraphQLSchema:
+    """Build the mixed schema with async resolvers on ``label`` and ``nn``.
+
+    Args:
+        log_name: Unused label, kept so callers read clearly.
+
+    Returns:
+        The schema.
+    """
+
+    async def label(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Log, wait a turn, then return the label or raise."""
+        info.context.append(f"label start {info.path.as_list()}")
+        await asyncio.sleep(0)
+        info.context.append(f"label end {info.path.as_list()}")
+        if source.get("fail") == "label":
+            raise ValueError("label failed")
+        return f"L{source['id']}"
+
+    async def nn(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Wait a turn, then return the value or raise."""
+        await asyncio.sleep(0)
+        if source.get("fail") == "nn":
+            raise ValueError("nn failed")
+        return source.get("nn")
+
+    return mixed_schema({"Item.label": label, "Item.nn": nn})
+
+
+@pytest.mark.parametrize("fail", [None, "label", "nn"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "{ item { id label nn kid { n } kids { n } } }",
+        "{ items { id label nn other } }",
+        "{ strict { id label nn } }",
+        "{ item { label id nn other } strict { nn } }",
+    ],
+)
+def test_async_custom_resolvers_in_mixed_objects(
+    query: str, fail: str | None, probe: Callable[[], dict[str, int]]
+) -> None:
+    """Async resolvers beside plain fields: nullable and non-null errors propagate as stock."""
+    item = {**ITEM, "fail": fail}
+    result, _ = run_async(
+        async_item_schema(),
+        query,
+        lambda log: {"item": item, "items": [item, item], "strict": item},
+    )
+    assert result.data is not None or result.errors
+    assert probe()["native_completions"] > 0
+
+
+def test_synchronous_error_settles_pending_siblings_in_the_background() -> None:
+    """A sync non-null error after an async field still lets that field's coroutine run."""
+
+    def broken(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Fail synchronously."""
+        raise ValueError("sync")
+
+    async def label(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Log the run, then return a label."""
+        info.context.append("label ran")
+        await asyncio.sleep(0)
+        info.context.append("label done")
+        return "L"
+
+    schema = mixed_schema({"Item.label": label, "Item.nn": broken})
+    result, log = run_async(schema, "{ item { label id nn other } }", lambda lg: {"item": ITEM})
+    assert result.data == {"item": None}
+    assert log == ["label ran", "label done"]
+
+
+def test_synchronous_error_in_a_list_settles_pending_and_remaining_items() -> None:
+    """A failing item settles earlier pending items and the awaitables still ahead of it."""
+    result, log = run_async(
+        make_schema(),
+        "{ nnnodes { nn } }",
+        lambda lg: {
+            "nnnodes": [
+                Later({"nn": "a"}, lg, "first"),
+                {"nn": None},
+                Later({"nn": "c"}, lg, "third"),
+            ]
+        },
+    )
+    assert result.data is None
+    assert sorted(log) == ["awaited first", "awaited third"]
+
+
+def test_nested_pendings_propagate_up_through_objects_and_lists(
+    probe: Callable[[], dict[str, int]],
+) -> None:
+    """An awaitable deep in a native subtree makes every level above it pending."""
+    tree = {
+        "node": {
+            "s": "top",
+            "nodes": [
+                {"s": Later("one"), "node": {"s": Later("deep")}, "nnnodes": []},
+                {"s": "two", "nnnodes": [{"nn": Later("x")}]},
+            ],
+        }
+    }
+    result, _ = run_async(
+        make_schema(),
+        "{ node { s nodes { s node { s } nnnodes { nn } } } }",
+        lambda log: copy_awaitables(tree),
+    )
+    assert result.errors is None
+    assert result.data == {
+        "node": {
+            "s": "top",
+            "nodes": [
+                {"s": "one", "node": {"s": "deep"}, "nnnodes": []},
+                {"s": "two", "node": None, "nnnodes": [{"nn": "x"}]},
+            ],
+        }
+    }
+    assert probe()["native_completions"] > 0
+
+
+def test_non_null_pending_error_nulls_the_nearest_nullable_parent() -> None:
+    """A non-null awaitable field that fails nulls its parent through every pending level."""
+    tree = {
+        "node": {
+            "nodes": [
+                {"nnnodes": [{"nn": Later(ValueError("deep"))}], "s": Later("lost")},
+                {"nnnodes": [{"nn": "ok"}], "s": "kept"},
+            ]
+        }
+    }
+    result, _ = run_async(
+        make_schema(),
+        "{ node { nodes { s nnnodes { nn } } } }",
+        lambda log: copy_awaitables(tree),
+    )
+    assert result.data == {"node": {"nodes": [None, {"s": "kept", "nnnodes": [{"nn": "ok"}]}]}}
+    assert result.errors
+
+
+class Plain:
+    """A plain value with a stable text form."""
+
+    def __str__(self) -> str:
+        """Return a fixed text, so both runs print the same."""
+        return "plain"
+
+
+class Weird:
+    """A value whose ``__getattr__`` answers every name, ``__await__`` included."""
+
+    def __getattr__(self, name: str) -> Any:
+        """Answer any attribute except the private and dunder ones graphql-core never asks."""
+        if name.startswith("__") and name != "__await__":
+            raise AttributeError(name)
+        return None
+
+
+@types.coroutine
+def generator_coroutine() -> Generator[Any, None, str]:
+    """Return a generator-based coroutine (``CO_ITERABLE_COROUTINE``) resolving to a string."""
+    yield from asyncio.sleep(0).__await__()
+    return "legacy"
+
+
+def test_default_awaitable_rule_matches_for_odd_values() -> None:
+    """The native check is graphql-core's: instance ``__await__`` and generator coroutines."""
+    result, _ = run_async(
+        make_schema(),
+        "{ node { s i } nodes { s } }",
+        lambda log: {
+            "node": {"s": generator_coroutine(), "i": Weird()},
+            "nodes": [{"s": Plain()}],
+        },
+    )
+    assert result.errors
+
+
+def test_sync_sentinel_still_never_asks_the_hook(probe: Callable[[], dict[str, int]]) -> None:
+    """execute_sync keeps the zero-cost path: no awaitable check on any value."""
+    result = graphql.execute_sync(
+        make_schema(), parse("{ node { s i nodes { s } } }"), TREE, executor_class=FastExecutor
+    )
+    assert result.errors is None
+    assert probe()["eligible_executors"] == 1
+
+
+# --- marked attribute resolvers (F3) ---------------------------------------------------------
+
+MARKER_SDL = """
+type Row { id: Int name: String nn: String! kid: Row tagged(prefix: String): String }
+type Query { row: Row rows: [Row] strict: Row! }
+"""
+NONE_MODE = "dict_or_getattr_none"
+STRICT_MODE = "getattr_strict"
+
+
+def attr_resolver(attr: str, mode: str) -> Callable[..., Any]:
+    """Build a resolver that reads ``attr`` as its marker says, and carries that marker.
+
+    Args:
+        attr: The Python attribute (or key) to read.
+        mode: ``"dict_or_getattr_none"`` or ``"getattr_strict"``.
+
+    Returns:
+        The marked resolver.
+    """
+    if mode == STRICT_MODE:
+
+        def resolve(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+            """Read the attribute, raising when it is missing."""
+            return getattr(source, attr)
+
+    else:
+
+        def resolve(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+            """Read a dict key or an attribute, None when missing."""
+            if isinstance(source, dict):
+                return source.get(attr)
+            return getattr(source, attr, None)
+
+    resolve.__graphql_speedups__ = ("attr", attr, mode)  # type: ignore[attr-defined]
+    return resolve
+
+
+def marker_schema(resolvers: Mapping[str, Callable[..., Any]]) -> GraphQLSchema:
+    """Build the marker schema with resolvers on some ``Row`` fields.
+
+    Args:
+        resolvers: Resolver functions by field name of ``Row``.
+
+    Returns:
+        The schema.
+    """
+    schema = build_schema(MARKER_SDL)
+    row = schema.get_type("Row")
+    for name, resolver in resolvers.items():
+        row.fields[name].resolve = resolver  # type: ignore[union-attr]
+    return schema
+
+
+def marked_name(mode: str) -> GraphQLSchema:
+    """Build the marker schema with ``Row.name`` marked in one mode.
+
+    Args:
+        mode: The read mode.
+
+    Returns:
+        The schema.
+    """
+    return marker_schema({"name": attr_resolver("name", mode)})
+
+
+class OverridingDict(dict[str, Any]):
+    """A dict whose ``get`` is overridden; ``[]`` is not."""
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """Answer every key with a marker text.
+
+        Args:
+            key: The key.
+            default: Unused.
+
+        Returns:
+            A text naming the key.
+        """
+        return f"via-get:{key}"
+
+
+class AttrMap(Frozen):
+    """A non-dict mapping that also has a ``name`` attribute, unlike its ``name`` item."""
+
+    name = "from-attr"
+
+
+def called_value(calls: list[str]) -> Callable[..., str]:
+    """Build a callable attribute value that records being called.
+
+    Args:
+        calls: Where each call is recorded.
+
+    Returns:
+        The callable.
+    """
+
+    def value(*args: Any) -> str:
+        """Record the call."""
+        calls.append("called")
+        return "called"
+
+    return value
+
+
+ERR = object()  # the expected name when the field is a null with an error
+SOURCES: list[Any] = [
+    ("dict", NONE_MODE, lambda: {"name": "d"}, "d"),
+    ("dict-missing", NONE_MODE, lambda: {}, None),
+    ("dict-strict", STRICT_MODE, lambda: {"name": "d"}, ERR),
+    ("subclass", NONE_MODE, lambda: OverridingDict(name="item"), "via-get:name"),
+    ("subclass-strict", STRICT_MODE, lambda: OverridingDict(name="item"), ERR),
+    ("defaultdict", NONE_MODE, lambda: defaultdict(lambda: "made"), None),
+    ("mapping", NONE_MODE, lambda: AttrMap(name="from-get"), "from-attr"),
+    ("mapping-strict", STRICT_MODE, lambda: AttrMap(name="from-get"), "from-attr"),
+    ("mapping-no-attr", NONE_MODE, lambda: Frozen(name="from-get"), None),
+    ("object", NONE_MODE, lambda: Obj(name="o"), "o"),
+    ("object-strict", STRICT_MODE, lambda: Obj(name="o"), "o"),
+    ("missing", NONE_MODE, lambda: Obj(), None),
+    ("missing-strict", STRICT_MODE, lambda: Obj(), ERR),
+    ("callable", NONE_MODE, lambda: Obj(name=called_value([])), ERR),
+    ("callable-strict", STRICT_MODE, lambda: Obj(name=called_value([])), ERR),
+    ("callable-in-dict", NONE_MODE, lambda: {"name": called_value([])}, ERR),
+]
+
+
+@pytest.mark.parametrize(
+    ("mode", "build", "expected"), [s[1:] for s in SOURCES], ids=[s[0] for s in SOURCES]
+)
+def test_marked_attribute_is_read_natively_like_the_marker_says(
+    mode: str, build: Callable[[], Any], expected: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each mode on each kind of source: same result as the marked function, no execute_field."""
+    result, executed = run_counting(
+        marked_name(mode), "{ row { name } }", {"row": build()}, monkeypatch
+    )
+    assert executed == 1  # the root field; ``name`` is read natively
+    assert result.data is not None and result.data["row"] is not None
+    if expected is ERR:
+        assert result.data["row"]["name"] is None
+        assert result.errors
+    else:
+        assert result.data["row"]["name"] == expected
+        assert result.errors is None
+
+
+def test_marked_dict_get_of_a_defaultdict_creates_no_key() -> None:
+    """The dict-subclass path calls ``.get``, which never creates a key."""
+    source: defaultdict[str, str] = defaultdict(lambda: "made")
+    run(marked_name(NONE_MODE), "{ row { name } }", {"row": source})
+    assert "name" not in source
+
+
+def test_marked_callable_value_is_never_called() -> None:
+    """A callable attribute is returned as is, for both modes, never invoked."""
+    for mode in (NONE_MODE, STRICT_MODE):
+        calls: list[str] = []
+        run(marked_name(mode), "{ row { name } }", {"row": Obj(name=called_value(calls))})
+        assert calls == []
+
+
+@pytest.mark.parametrize("mode", [NONE_MODE, STRICT_MODE])
+def test_marked_attribute_name_is_the_attribute_not_the_field(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A field aliased to another attribute reads that attribute natively."""
+    schema = marker_schema({"name": attr_resolver("title", mode)})
+    result, executed = run_counting(
+        schema, "{ row { name } }", {"row": Obj(title="T", name="N")}, monkeypatch
+    )
+    assert result.data == {"row": {"name": "T"}}
+    assert executed == 1
+
+
+@pytest.mark.parametrize("mode", [NONE_MODE, STRICT_MODE])
+def test_marked_reads_happen_once_in_order_and_errors_do_not_reread(mode: str) -> None:
+    """Marked fields read the source exactly as the marked function does, once per field."""
+    schema = marker_schema(
+        {n: attr_resolver(n, mode) for n in ("id", "name", "nn")},
+    )
+    result, log = run_logged(
+        schema,
+        "{ rows { id name nn } strict { nn id } }",
+        lambda lg: {
+            "rows": [
+                Tally(lg, id=1, name="a", nn="x"),
+                Tally(lg, id="bad", name=ValueError, nn=None),
+            ],
+            "strict": Tally(lg, id=2, nn="s"),
+        },
+    )
+    assert result.errors
+    assert log == ["id", "name", "nn", "id", "name", "nn", "nn", "id"]
+
+
+@pytest.mark.parametrize("mode", [NONE_MODE, STRICT_MODE])
+def test_marked_object_fields_complete_natively_and_nested(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A marked field of object type completes through the walk, nested markers included."""
+    schema = marker_schema({n: attr_resolver(n, mode) for n in ("id", "kid", "nn")})
+    root: dict[str, Any] = {
+        "rows": [{"id": 1, "nn": "a", "kid": {"id": 2, "nn": "b", "kid": None}}]
+    }
+    if mode == STRICT_MODE:
+        root = {"rows": [Obj(id=1, nn="a", kid=Obj(id=2, nn="b", kid=None))]}
+    result, executed = run_counting(
+        schema, "{ rows { id nn kid { id nn kid { id } } } }", root, monkeypatch
+    )
+    assert result.errors is None
+    assert executed == 1
+
+
+@pytest.mark.parametrize("mode", [NONE_MODE, STRICT_MODE])
+def test_marked_non_null_field_propagates_like_graphql_core(mode: str) -> None:
+    """A missing value in a non-null marked field nulls the nearest nullable parent."""
+    schema = marker_schema({"nn": attr_resolver("nn", mode)})
+    result = run(schema, "{ rows { id nn } strict { nn } }", {"rows": [Obj(id=1)], "strict": Obj()})
+    assert result.errors
+
+
+class Junk:
+    """A callable that answers every attribute with a truthy object, like a mock."""
+
+    def __call__(self, source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Read ``name`` from a dict source."""
+        return source["name"]
+
+    def __getattr__(self, name: str) -> Any:
+        """Answer any public or dunder name with a truthy object."""
+        return object()
+
+
+class RaisingLookup:
+    """A callable whose attribute lookup raises."""
+
+    def __call__(self, source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Read ``name`` from a dict source."""
+        return source["name"]
+
+    def __getattr__(self, name: str) -> Any:
+        """Raise for every missing attribute.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no attributes here")
+
+
+class StrSub(str):
+    """A ``str`` subclass, which is not a ``str`` for the marker check."""
+
+
+def read_name(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+    """Read ``name`` from a dict source, whatever the marker says."""
+    return source["name"]
+
+
+BAD_MARKERS: list[Any] = [
+    ("attr", "name"),
+    ("attr", "name", STRICT_MODE, "extra"),
+    ["attr", "name", STRICT_MODE],
+    ("attr", "name", "getattr"),
+    ("attr", "name", NONE_MODE.upper()),
+    ("attr", 1, STRICT_MODE),
+    ("attr", "name", 3),
+    ("Attr", "name", STRICT_MODE),
+    (StrSub("attr"), "name", STRICT_MODE),
+    ("attr", StrSub("name"), STRICT_MODE),
+    ("attr", "name", StrSub(STRICT_MODE)),
+    "attr",
+    None,
+    7,
+    object(),
+]
+
+
+@pytest.mark.parametrize("marker", BAD_MARKERS, ids=[f"bad{n}" for n in range(len(BAD_MARKERS))])
+def test_malformed_markers_are_unmarked_and_delegated(
+    marker: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Anything but the exact tuple is unmarked: the field goes to execute_field."""
+
+    def resolver(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Read ``name`` from the source."""
+        return source["name"]
+
+    resolver.__graphql_speedups__ = marker  # type: ignore[attr-defined]
+    result, executed = run_counting(
+        marker_schema({"name": resolver}),
+        "{ row { id name } }",
+        {"row": {"id": 1, "name": "n"}},
+        monkeypatch,
+    )
+    assert result.data == {"row": {"id": 1, "name": "n"}}
+    assert executed == 2
+
+
+@pytest.mark.parametrize("resolver", [Junk(), RaisingLookup()], ids=["junk", "raising-lookup"])
+def test_hostile_resolver_objects_are_unmarked_and_delegated(
+    resolver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resolver that answers every attribute or raises on lookup is never marked."""
+    result, executed = run_counting(
+        marker_schema({"name": resolver}),
+        "{ row { id name } }",
+        {"row": {"id": 1, "name": "n"}},
+        monkeypatch,
+    )
+    assert result.data == {"row": {"id": 1, "name": "n"}}
+    assert executed == 2
+
+
+@pytest.mark.parametrize("mode", [NONE_MODE, STRICT_MODE])
+@pytest.mark.parametrize("query", ['{ row { id tagged(prefix: "p") } }', "{ row { id tagged } }"])
+def test_marked_field_with_arguments_is_delegated(
+    mode: str, query: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A marker never applies to a field that declares or receives arguments."""
+
+    def tagged(source: Any, info: GraphQLResolveInfo[Any], prefix: str | None = None) -> Any:
+        """Read ``tagged`` from the source."""
+        return f"{prefix}-{source.tagged}"
+
+    tagged.__graphql_speedups__ = ("attr", "tagged", mode)  # type: ignore[attr-defined]
+    result, executed = run_counting(
+        marker_schema({"tagged": tagged}), query, {"row": Obj(id=1, tagged="t")}, monkeypatch
+    )
+    assert result.errors is None
+    assert executed == 2
+
+
+def test_partial_resolver_is_read_through_the_partial_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The marker is read from the resolver object itself: a marked partial is native."""
+
+    def read(attr: str, source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Read a key of a dict source."""
+        return source[attr]
+
+    marked = partial(read, "name")
+    marked.__graphql_speedups__ = ("attr", "name", NONE_MODE)  # type: ignore[attr-defined]
+    _, executed = run_counting(
+        marker_schema({"name": marked}), "{ row { id name } }", {"row": {"name": "n"}}, monkeypatch
+    )
+    assert executed == 1
+
+    read.__graphql_speedups__ = ("attr", "name", NONE_MODE)  # type: ignore[attr-defined]
+    _, executed = run_counting(
+        marker_schema({"name": partial(read, "name")}),
+        "{ row { id name } }",
+        {"row": {"name": "n"}},
+        monkeypatch,
+    )
+    assert executed == 2  # the wrapped function is marked, the partial is not
+
+
+def test_marked_fields_count_as_native_completions(probe: Callable[[], dict[str, int]]) -> None:
+    """With every field marked, the operation is eligible and completes natively."""
+    schema = marker_schema({n: attr_resolver(n, NONE_MODE) for n in ("id", "name", "nn")})
+    run(schema, "{ rows { id name nn } }", {"rows": [{"id": 1, "name": "a", "nn": "x"}]})
+    counts = probe()
+    assert counts["eligible_executors"] == 1
+    assert counts["native_completions"] > 0
+
+
+def test_marked_awaitable_values_complete_like_graphql_core() -> None:
+    """A marked read that yields an awaitable goes to complete_awaitable_value."""
+    schema = marker_schema({n: attr_resolver(n, NONE_MODE) for n in ("id", "name")})
+    result, _ = run_async(
+        schema,
+        "{ rows { id name } }",
+        lambda log: {
+            "rows": [{"id": 1, "name": Later("n")}, {"id": 2, "name": Later(ValueError("x"))}]
+        },
+    )
+    assert result.data == {"rows": [{"id": 1, "name": "n"}, {"id": 2, "name": None}]}
+    assert result.errors
+
+
+# --- native is_type_of (F4) ---------------------------------------------------------------
+
+TYPEOF_SDL = """
+interface Animal { name: String }
+type Dog implements Animal { name: String bark: String }
+type Cat implements Animal { name: String lives: Int }
+union Pet = Dog | Cat
+type Box { label: String size: Int }
+type Query { box: Box boxes: [Box] strict: Box! animals: [Animal] pet: Pet }
+"""
+
+
+def type_of_check(name: str, decide: Callable[[Any], Any], is_async: bool) -> Callable[..., Any]:
+    """Build an ``is_type_of`` that logs into the context, then answers ``decide(source)``.
+
+    Args:
+        name: The type name, recorded in the log.
+        decide: Maps the source to the answer; it may raise.
+        is_async: Whether to return a coroutine that waits a loop turn first.
+
+    Returns:
+        The predicate.
+    """
+
+    def entry(info: GraphQLResolveInfo[Any]) -> str:
+        """Describe the call by type, response path and the field whose info it received."""
+        return f"type_of {name} {info.path.as_list()} {info.field_name}"
+
+    if is_async:
+
+        async def check_async(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+            """Log, wait a turn, then decide."""
+            info.context.append(entry(info))
+            await asyncio.sleep(0)
+            return decide(source)
+
+        return check_async
+
+    def check(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Log, then decide."""
+        info.context.append(entry(info))
+        return decide(source)
+
+    return check
+
+
+def type_of_schema(
+    deciders: Mapping[str, Callable[[Any], Any]], *, is_async: bool = False
+) -> GraphQLSchema:
+    """Build the ``is_type_of`` schema with predicates on some object types.
+
+    Args:
+        deciders: The answer function by type name.
+        is_async: Whether the predicates are coroutine functions.
+
+    Returns:
+        The schema.
+    """
+    schema = build_schema(TYPEOF_SDL)
+    for name, decide in deciders.items():
+        schema.get_type(name).is_type_of = type_of_check(name, decide, is_async)  # type: ignore[union-attr]
+    return schema
+
+
+def run_type_of(
+    schema: GraphQLSchema, query: str, root: object, monkeypatch: pytest.MonkeyPatch
+) -> tuple[ExecutionResult, list[str], int]:
+    """Run plainly then with FastExecutor; require equal results, errors and predicate calls.
+
+    Args:
+        schema: The schema.
+        query: The query text.
+        root: The root value.
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The FastExecutor result, its predicate call log and the fields graphql-core executed.
+    """
+    document = parse(query)
+    plain_log: list[str] = []
+    plain = graphql.execute_sync(schema, document, root, context_value=plain_log)
+    calls = count_field_executions(monkeypatch)
+    fast_log: list[str] = []
+    fast = graphql.execute_sync(
+        schema, document, root, context_value=fast_log, executor_class=FastExecutor
+    )
+    assert fast.formatted == plain.formatted
+    assert errors_of(fast) == errors_of(plain)
+    assert fast_log == plain_log
+    return fast, fast_log, calls[0]
+
+
+def test_is_type_of_true_completes_natively(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An ``is_type_of`` that holds is called once per object, with the enclosing info."""
+    schema = type_of_schema({"Box": lambda source: True})
+    root = {"box": {"label": "b"}, "boxes": [{"label": "x"}, {"label": "y", "size": 2}]}
+    result, log, executed = run_type_of(
+        schema, "{ box { label } boxes { label size } }", root, monkeypatch
+    )
+    assert result.data == {
+        "box": {"label": "b"},
+        "boxes": [{"label": "x", "size": None}, {"label": "y", "size": 2}],
+    }
+    assert log == [
+        "type_of Box ['box'] box",
+        "type_of Box ['boxes'] boxes",  # list items get the list field's info
+        "type_of Box ['boxes'] boxes",
+    ]
+    assert executed == 2  # box and boxes; the objects below are native
+
+
+def test_is_type_of_false_is_the_same_field_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A falsy answer raises graphql-core's invalid-return-type error at the field."""
+    schema = type_of_schema({"Box": lambda source: False})
+    result, log, executed = run_type_of(
+        schema, "{ box { label } }", {"box": {"label": "b"}}, monkeypatch
+    )
+    assert result.data == {"box": None}
+    assert result.errors is not None and len(result.errors) == 1
+    error = result.errors[0]
+    assert error.message.startswith("Expected value of type 'Box' but got: ")
+    assert error.path == ["box"]
+    assert error.locations is not None and error.locations[0].line == 1
+    assert log == ["type_of Box ['box'] box"]
+    assert executed == 1
+
+
+@pytest.mark.parametrize("answer", [False, None, 0, "", []], ids=repr)
+def test_is_type_of_falsy_in_a_list_item_nulls_the_item(
+    answer: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the rejected item is null; the error path carries its index."""
+    schema = type_of_schema({"Box": lambda source: source["label"] != "bad" or answer})
+    root = {"boxes": [{"label": "a"}, {"label": "bad"}, {"label": "c"}]}
+    result, _, executed = run_type_of(schema, "{ boxes { label } }", root, monkeypatch)
+    assert result.data == {"boxes": [{"label": "a"}, None, {"label": "c"}]}
+    assert result.errors is not None and result.errors[0].path == ["boxes", 1]
+    assert executed == 1
+
+
+@pytest.mark.parametrize(
+    "sdl_query", ["{ strict { label } }", "{ strict { label } box { label } }"]
+)
+def test_is_type_of_falsy_in_a_non_null_slot_propagates(
+    sdl_query: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected non-null object nulls the nearest nullable parent (here the whole data)."""
+    schema = type_of_schema({"Box": lambda source: source["label"] != "bad"})
+    root = {"strict": {"label": "bad"}, "box": {"label": "ok"}}
+    result, _, _ = run_type_of(schema, sdl_query, root, monkeypatch)
+    assert result.data is None
+    assert result.errors
+
+
+def test_is_type_of_raising_is_a_field_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An exception from the predicate is handled at the field with its original type."""
+
+    def decide(source: Any) -> bool:
+        """Raise for the second item."""
+        if source["label"] == "boom":
+            raise ValueError("predicate failed")
+        return True
+
+    schema = type_of_schema({"Box": decide})
+    root = {"box": {"label": "boom"}, "boxes": [{"label": "a"}, {"label": "boom"}]}
+    result, _, _ = run_type_of(schema, "{ box { label } boxes { label } }", root, monkeypatch)
+    assert result.data == {"box": None, "boxes": [{"label": "a"}, None]}
+    assert errors_of(result)[0][3] is ValueError
+
+
+def test_is_type_of_runs_before_any_field_is_read() -> None:
+    """A rejected object is never read."""
+    schema = type_of_schema({"Box": lambda source: False})
+    result, log = run_logged(
+        schema, "{ box { label size } }", lambda lg: {"box": Tally(lg, label="b", size=1)}
+    )
+    assert result.errors
+    assert log == []
+
+
+def test_is_type_of_under_interfaces_and_unions_is_called_like_graphql_core(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The type resolver and the completion each call it, exactly as stock does."""
+    schema = type_of_schema({"Dog": lambda s: "bark" in s, "Cat": lambda s: "lives" in s})
+    query = (
+        "{ animals { __typename name ... on Dog { bark } ... on Cat { lives } } "
+        "pet { __typename ... on Dog { bark } ... on Cat { name } } }"
+    )
+    untyped = {
+        "animals": [{"name": "d", "bark": "woof"}, {"name": "c", "lives": 9}, {"name": "?"}],
+        "pet": {"name": "tom", "lives": 1},
+    }
+    result, log, executed = run_type_of(schema, query, untyped, monkeypatch)
+    assert result.errors  # the animal that is neither is a type-resolution error
+    assert len(log) > 5
+    assert executed == 2  # animals and pet; the runtime objects are native
+
+    typed = {
+        "animals": [{"__typename": "Dog", "name": "d", "bark": "woof"}, {"__typename": "Cat"}],
+        "pet": {"__typename": "Dog", "bark": "x"},
+    }
+    result, log, _ = run_type_of(schema, query, typed, monkeypatch)
+    assert result.errors  # the typed Cat has no ``lives``, so is_type_of rejects it
+    assert len(log) >= 3
+
+
+def test_is_type_of_on_one_member_of_a_union(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A predicate on only one possible type: the other is completed without one."""
+    schema = type_of_schema({"Dog": lambda s: s.get("bark") is not None})
+    root = {
+        "pet": {"__typename": "Dog", "bark": "w"},
+        "animals": [{"__typename": "Cat", "lives": 3}],
+    }
+    result, _, _ = run_type_of(
+        schema,
+        "{ pet { ... on Dog { bark } } animals { ... on Cat { lives } } }",
+        root,
+        monkeypatch,
+    )
+    assert result.errors is None
+
+
+def test_is_type_of_objects_are_native(probe: Callable[[], dict[str, int]]) -> None:
+    """The is_type_of object counts as a native completion, not as a fallback."""
+    schema = type_of_schema({"Box": lambda source: True})
+    graphql.execute_sync(
+        schema,
+        parse("{ boxes { label } }"),
+        {"boxes": [{"label": "a"}]},
+        context_value=[],
+        executor_class=FastExecutor,
+    )
+    assert probe()["native_completions"] > 0
+
+
+@pytest.mark.parametrize("answer", ["true", "false", "raise"])
+@pytest.mark.parametrize(
+    "query",
+    ["{ box { label size } }", "{ boxes { label } }", "{ strict { label } }"],
+)
+def test_async_is_type_of_awaits_before_reading(
+    answer: str, query: str, probe: Callable[[], dict[str, int]]
+) -> None:
+    """An awaitable answer is awaited first; falsy and raising ones are the stock errors."""
+
+    def decide(source: Any) -> bool:
+        """Answer as the case says."""
+        if answer == "raise":
+            raise ValueError("async predicate failed")
+        return answer == "true"
+
+    schema = type_of_schema({"Box": decide}, is_async=True)
+
+    def build(log: list[str]) -> object:
+        """Fresh sources whose reads are logged next to the predicate calls."""
+        box = Tally(log, label="b", size=1)
+        return {"box": box, "boxes": [box, Tally(log, label="c")], "strict": box}
+
+    result, log = run_async(schema, query, build)
+    assert (result.errors is None) == (answer == "true")
+    if answer == "true":
+        first_read = next(n for n, line in enumerate(log) if not line.startswith("type_of"))
+        assert all(line.startswith("type_of") for line in log[:1])
+        assert first_read >= 1
+    else:
+        assert not any(not line.startswith("type_of") for line in log)
+    assert probe()["native_completions"] > 0
+
+
+def test_async_is_type_of_in_a_list_with_mixed_answers() -> None:
+    """Some items rejected after a loop turn, others accepted: the stock result."""
+    schema = type_of_schema({"Box": lambda source: source.label != "no"}, is_async=True)
+    result, _ = run_async(
+        schema,
+        "{ boxes { label } }",
+        lambda log: {"boxes": [Tally(log, label=n) for n in ("a", "no", "b")]},
+    )
+    assert result.data == {"boxes": [{"label": "a"}, None, {"label": "b"}]}
+    assert result.errors is not None and result.errors[0].path == ["boxes", 1]
+
+
+def _growing_list_run(executor_class: type[IncrementalExecutor]) -> tuple[Any, list[int]]:
+    """Run a list whose delegated resolver appends items while the list is completed.
+
+    Args:
+        executor_class: The executor to run with.
+
+    Returns:
+        The formatted result and the order in which the resolver saw the items.
+    """
+    schema = graphql.build_schema(
+        "type Query { ps: [P] } type P { a: String, tag(n: Int): String }"
+    )
+    seen: list[int] = []
+    items: list[types.SimpleNamespace] = []
+
+    def tag(source: types.SimpleNamespace, _info: Any, n: int) -> str:
+        """Record the item and, on the first one, append two more to the list being completed.
+
+        Args:
+            source: The list item.
+            _info: Unused resolve info.
+            n: Unused argument (it makes the field delegated).
+
+        Returns:
+            A constant.
+        """
+        seen.append(source.i)
+        if source.i == 0:
+            items.extend(types.SimpleNamespace(a=f"new{k}", i=10 + k) for k in range(2))
+        return "t"
+
+    schema.type_map["P"].fields["tag"].resolve = tag  # type: ignore[attr-defined]
+    items.extend(types.SimpleNamespace(a=f"a{k}", i=k) for k in range(2))
+    result = graphql.execute_sync(
+        schema,
+        graphql.parse("{ ps { a tag(n: 1) } }"),
+        {"ps": items},
+        executor_class=executor_class,
+    )
+    return result.formatted, seen
+
+
+def test_items_appended_during_completion_are_completed_like_graphql_core() -> None:
+    """A list grown by a delegated resolver mid-completion yields the same items as graphql-core.
+
+    graphql-core iterates with ``iter(list)``, which re-reads the length on every step.
+    """
+    assert _growing_list_run(FastExecutor) == _growing_list_run(IncrementalExecutor)

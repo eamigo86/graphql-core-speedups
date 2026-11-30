@@ -29,14 +29,38 @@ pub(crate) enum Kind {
     /// A list; every item is completed with the inner node.
     List(Box<Node>),
     /// An object; its fields are read from the source in order.
-    Object(Vec<Field>),
+    Object(Object),
     /// A scalar or enum, with the named GraphQL type `complete_leaf_value` needs.
     Leaf { named: Py<PyAny>, fast: Fast },
     /// A constant string such as `__typename`.
     Const(Py<PyString>),
+    /// A field graphql-core resolves itself, through `executor.execute_field`.
+    Delegate,
 }
 
-/// One node of a plan: its nullability, GraphQL type at that level and kind.
+/// An object node: its fields and the `is_type_of` check that runs before any of them is read.
+pub(crate) struct Object {
+    pub(crate) fields: Vec<Field>,
+    /// The object type, for the error of a rejected value.
+    pub(crate) object_type: Py<PyAny>,
+    /// The type's `is_type_of`, as it was when the plan was built (`None` when it has none).
+    pub(crate) is_type_of: Option<Py<PyAny>>,
+}
+
+/// How a field's value is read from its source.
+pub(crate) enum Read {
+    /// `default_field_resolver`'s read of the field name, callables called.
+    Stock,
+    /// A resolver marked `("attr", name, "dict_or_getattr_none")`: `root.get(name)` for a `dict`,
+    /// else `getattr(root, name, None)`; a callable value is returned as is.
+    DictOrGetattrNone(Py<PyString>),
+    /// A resolver marked `("attr", name, "getattr_strict")`: `getattr(root, name)`, so a missing
+    /// attribute raises; a callable value is returned as is.
+    GetattrStrict(Py<PyString>),
+}
+
+/// One node of a plan: its nullability, GraphQL type at that level and kind (`None` and
+/// nullable for a constant or a delegated field).
 pub(crate) struct Node {
     pub(crate) nullable: bool,
     /// The GraphQL type of this slot, `NonNull` wrapper included (`None` for a constant).
@@ -61,6 +85,8 @@ pub(crate) struct Field {
     pub(crate) fdl: Py<PyAny>,
     /// The field nodes of `fdl`, for `build_resolve_info`.
     pub(crate) nodes: Py<PyTuple>,
+    /// How the value is read from the source.
+    pub(crate) read: Read,
 }
 
 fn bad(what: &str) -> PyErr {
@@ -73,10 +99,24 @@ fn interned(item: &Bound<'_, PyAny>) -> PyResult<Py<PyString>> {
 }
 
 impl Field {
-    /// Parse `(key, name, node, field_def, parent_type, fdl, nodes)`.
+    /// Parse `(key, name, node, field_def, parent_type, fdl, nodes, read)`, where `read` is
+    /// `None` or `(mode, attribute name)` with a mode of `"dict_or_getattr_none"` or
+    /// `"getattr_strict"`.
     fn parse(spec: &Bound<'_, PyAny>) -> PyResult<Field> {
         let f = spec.cast::<PyTuple>()?;
         let parent_type = f.get_item(4)?;
+        let read = f.get_item(7)?;
+        let read = if read.is_none() {
+            Read::Stock
+        } else {
+            let read = read.cast_into::<PyTuple>()?;
+            let name = interned(&read.get_item(1)?)?;
+            match read.get_item(0)?.cast::<PyString>()?.to_str()? {
+                "dict_or_getattr_none" => Read::DictOrGetattrNone(name),
+                "getattr_strict" => Read::GetattrStrict(name),
+                _ => return Err(bad("read mode")),
+            }
+        };
         Ok(Field {
             key: interned(&f.get_item(0)?)?,
             name: interned(&f.get_item(1)?)?,
@@ -86,19 +126,28 @@ impl Field {
             parent_type: parent_type.unbind(),
             fdl: f.get_item(5)?.unbind(),
             nodes: f.get_item(6)?.cast_into::<PyTuple>()?.unbind(),
+            read,
         })
     }
 }
 
 impl Node {
-    /// Parse a spec tuple: `("list", nullable, type, inner)`, `("object", nullable, type, fields)`,
-    /// `("leaf", nullable, type, named, fast)` or `("const", name)`; `fast` is a built-in kind
-    /// name, an enum lookup dict or `None`.
+    /// Parse a spec tuple: `("list", nullable, type, inner)`,
+    /// `("object", nullable, type, fields, object_type, is_type_of)`,
+    /// `("leaf", nullable, type, named, fast)`, `("const", name)` or `("delegate",)`; `fast` is a
+    /// built-in kind name, an enum lookup dict or `None`.
     pub(crate) fn parse(spec: &Bound<'_, PyAny>) -> PyResult<Node> {
         let py = spec.py();
         let t = spec.cast::<PyTuple>()?;
         let tag = t.get_item(0)?;
         let tag = tag.cast::<PyString>()?.to_str()?.to_owned();
+        if tag == "delegate" {
+            return Ok(Node {
+                nullable: true,
+                gql_type: py.None(),
+                kind: Kind::Delegate,
+            });
+        }
         if tag == "const" {
             return Ok(Node {
                 nullable: false,
@@ -110,13 +159,19 @@ impl Node {
         let gql_type = t.get_item(2)?.unbind();
         let kind = match tag.as_str() {
             "list" => Kind::List(Box::new(Node::parse(&t.get_item(3)?)?)),
-            "object" => Kind::Object(
-                t.get_item(3)?
-                    .cast::<PyTuple>()?
-                    .iter()
-                    .map(|f| Field::parse(&f))
-                    .collect::<PyResult<_>>()?,
-            ),
+            "object" => {
+                let is_type_of = t.get_item(5)?;
+                Kind::Object(Object {
+                    fields: t
+                        .get_item(3)?
+                        .cast::<PyTuple>()?
+                        .iter()
+                        .map(|f| Field::parse(&f))
+                        .collect::<PyResult<_>>()?,
+                    object_type: t.get_item(4)?.unbind(),
+                    is_type_of: (!is_type_of.is_none()).then(|| is_type_of.unbind()),
+                })
+            }
             "leaf" => {
                 let fast = t.get_item(4)?;
                 let fast = if fast.is_none() {

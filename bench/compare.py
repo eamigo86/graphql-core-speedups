@@ -31,12 +31,14 @@ class Criterion:
 # small: "no regression" is fast <= plain * 1.05; kill is fast > plain * 1.10.
 # fallback: the introspection case only falls back; fast must be <= plain * 1.05.
 # mixed: custom resolvers on some fields; no RFC target, so "no regression" like small.
+# mixed-marked: the same resolvers marked as attribute reads; "no regression" as well.
 CRITERIA: dict[str, Criterion] = {
     "large": Criterion("large", 3.0, 2.0),
     "small": Criterion("small", 1 / 1.05, 1 / 1.10),
     "introspection": Criterion("introspection", 5.0),
     "fallback": Criterion("introspection", 1 / 1.05, blocking=True),
     "mixed": Criterion("mixed", 1 / 1.05, 1 / 1.10),
+    "mixed-marked": Criterion("mixed-marked", 1 / 1.05, 1 / 1.10),
 }
 
 

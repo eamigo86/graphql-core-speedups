@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 import warnings
 from collections.abc import Mapping
-from types import ModuleType
+from contextlib import suppress
+from types import GeneratorType, ModuleType
 from typing import Any
 
 import graphql
@@ -54,7 +55,9 @@ try:
     # degrade to plain graphql-core instead of failing the import.
     from graphql.execution.collect_fields import FieldDetailsList, collect_fields, collect_subfields
     from graphql.execution.execute import assume_not_awaitable
-    from graphql.execution.executor import default_field_resolver
+    from graphql.execution.executor import default_field_resolver, invalid_return_type_error
+    from graphql.pyutils import gather_with_cancel
+    from graphql.pyutils import is_awaitable as default_is_awaitable
 except ImportError as exc:
     _problem = f"graphql-core {graphql.__version__} lacks an internal it needs ({exc})"
 else:
@@ -86,8 +89,205 @@ else:
 _complete_object_value = IncrementalExecutor.complete_object_value
 _complete_list_value = IncrementalExecutor.complete_list_value
 
+_DELEGATE = ("delegate",)
+
 ABORT = object()
 """Returned by ``Plan.complete`` for a root list that is not an exact list or tuple."""
+
+_HOOK_MARKER = ("is_awaitable", "builtins_not_awaitable")
+"""``hook.__graphql_speedups__`` of an ``is_awaitable`` hook that is False for exact builtins."""
+_UNSUPPORTED = object()
+
+_READ_MODES = frozenset({"dict_or_getattr_none", "getattr_strict"})
+"""The read modes a resolver may declare in ``__graphql_speedups__ = ("attr", name, mode)``."""
+
+
+def _awaitable_mode(hook: Any) -> Any:
+    """Classify an executor's ``is_awaitable`` for the native walk.
+
+    Args:
+        hook: The executor's ``is_awaitable``.
+
+    Returns:
+        None for the ``execute_sync`` sentinel (nothing is checked), True for graphql-core's
+        own ``is_awaitable`` (the walk checks natively), the hook itself when it carries the
+        exact marker ``("is_awaitable", "builtins_not_awaitable")``, else ``_UNSUPPORTED``.
+    """
+    if hook is assume_not_awaitable:
+        return None
+    if hook is default_is_awaitable:
+        return True
+    try:
+        marker = getattr(hook, "__graphql_speedups__", None)
+    except Exception:  # a hostile attribute lookup just means "unmarked"
+        return _UNSUPPORTED
+    if (
+        type(marker) is tuple
+        and len(marker) == len(_HOOK_MARKER)
+        and all(type(m) is str for m in marker)
+        and marker == _HOOK_MARKER
+    ):
+        return hook
+    return _UNSUPPORTED
+
+
+def _read_marker(resolve: Any) -> tuple[str, str] | None:
+    """Read the ``("attr", name, mode)`` marker of a field resolver, strictly.
+
+    The marker is a promise by the resolver's author that it is exactly one of two attribute
+    reads: ``dict_or_getattr_none`` (``root.get(name)`` for a ``dict``, else
+    ``getattr(root, name, None)``, as django-graphex's closure does) or ``getattr_strict``
+    (``getattr(root, name)``, as Strawberry's basic fields do). Neither calls a callable value.
+    The marker is read from the resolver object itself, so a ``functools.partial`` must carry
+    its own. A marker is part of the schema: it is read when a plan is built, and a plan outlives
+    later changes to the resolver.
+
+    Args:
+        resolve: The field's ``resolve`` attribute, neither None nor the default resolver.
+
+    Returns:
+        ``(mode, attribute name)`` for a well-formed marker, None for anything else, including
+        a lookup that raises.
+    """
+    try:
+        marker = getattr(resolve, "__graphql_speedups__", None)
+    except Exception:  # a hostile attribute lookup just means "unmarked"
+        return None
+    if (
+        type(marker) is tuple
+        and len(marker) == 3
+        and type(marker[0]) is str
+        and type(marker[1]) is str
+        and type(marker[2]) is str
+        and marker[0] == "attr"
+        and marker[2] in _READ_MODES
+    ):
+        return marker[2], marker[1]
+    return None
+
+
+async def _await_pending(results: Any, keys: list[Any]) -> Any:
+    """Await the pending slots of a native object (keys) or list (indices) and fill them in.
+
+    The body of graphql-core's ``get_results`` and ``get_completed_results``: one slot is
+    awaited alone, several together with ``gather_with_cancel``.
+
+    Args:
+        results: The dict or list holding the awaitables at ``keys``.
+        keys: The pending keys or indices, in order.
+
+    Returns:
+        ``results``, with every pending slot replaced by its value.
+    """
+    if len(keys) == 1:
+        key = keys[0]
+        results[key] = await results[key]
+    else:
+        awaited = await gather_with_cancel(*(results[key] for key in keys))
+        for key, value in zip(keys, awaited, strict=True):
+            results[key] = value
+    return results
+
+
+async def _await_completed(
+    executor: Any, completed: Any, return_type: Any, field_details_list: Any, path: Path
+) -> Any:
+    """Await a completion and handle its error for the field or item, as ``execute_field`` does.
+
+    Args:
+        executor: The executor.
+        completed: The awaitable returned by completing the value.
+        return_type: The type of the field or item.
+        field_details_list: The field-details list of the field.
+        path: The response path of the field or item.
+
+    Returns:
+        The completed value, or None when the error was handled by ``handle_field_error``.
+    """
+    try:
+        return await completed
+    except Exception as raw_error:  # graphql-core handles every Exception here
+        executor.handle_field_error(raw_error, return_type, field_details_list, path)
+        return None
+
+
+async def _complete_after_type_of(
+    executor: Any,
+    is_type_of: Any,
+    return_type: Any,
+    field_details_list: Any,
+    path: Path,
+    source: Any,
+) -> Any:
+    """Await an asynchronous ``is_type_of``, then complete the object, as graphql-core does.
+
+    The async branch of ``complete_object_value``: nothing is read before the predicate has
+    resolved, a falsy answer is the invalid-return-type error, and the sub-fields are then
+    collected and executed by graphql-core's own method (objects below them are native again).
+
+    Args:
+        executor: The executor.
+        is_type_of: The awaitable the predicate returned.
+        return_type: The object type.
+        field_details_list: The field-details list of the enclosing field.
+        path: The response path of the object.
+        source: The resolved value being checked.
+
+    Returns:
+        The completed object.
+
+    Raises:
+        GraphQLError: If the predicate resolved to a falsy value.
+    """
+    if not await is_type_of:
+        raise invalid_return_type_error(return_type, source, field_details_list)
+    sub_fields = executor.collect_and_execute_subfields(
+        return_type, field_details_list, path, source, None
+    )
+    if executor.is_awaitable(sub_fields):
+        return await sub_fields
+    return sub_fields
+
+
+def _invalid_type_error(return_type: Any, source: Any, field_details_list: Any) -> Any:
+    """Build graphql-core's error for a value its type's ``is_type_of`` rejected.
+
+    Args:
+        return_type: The object type.
+        source: The rejected value.
+        field_details_list: The field-details list of the enclosing field.
+
+    Returns:
+        The ``GraphQLError`` to raise.
+    """
+    return invalid_return_type_error(return_type, source, field_details_list)
+
+
+def _settle(executor: Any, pending: list[Any], remaining: Any) -> None:
+    """Settle pending awaitables in the background after a synchronous error.
+
+    Mirrors the ``except`` blocks of ``execute_fields`` and ``complete_iterable_value``.
+
+    Args:
+        executor: The executor.
+        pending: The awaitables already created for earlier slots.
+        remaining: The items not yet visited; their awaitables are settled too.
+    """
+    with suppress(Exception):
+        pending.extend(item for item in remaining if executor.is_awaitable(item))
+    if pending:
+        executor.settle_in_background(pending)
+
+
+_GLUE = (
+    _await_pending,
+    _await_completed,
+    _settle,
+    GeneratorType,
+    _invalid_type_error,
+    _complete_after_type_of,
+)
+"""The helpers ``Plan`` calls to build awaitables and errors."""
 
 _LEAF_KINDS: dict[Any, str] = {
     serialize_int: "int",
@@ -235,12 +435,30 @@ class FastExecutor(IncrementalExecutor):
     The native walk completes the hot path itself and calls graphql-core's own methods, with
     the value already read, for every cold path (errors, nulls in non-null slots, other
     iterables, scalars off their fast path), so results, errors, paths and null propagation
-    are those of the stock executor and nothing is read twice.
+    are those of the stock executor and nothing is read twice. An object may mix native and
+    graphql-core fields: the walk reads the plain fields itself and hands each field with a
+    custom resolver, arguments or a type it cannot complete to ``execute_field``.
+
+    Two promises make more of a framework's schema native. A resolver carrying
+    ``__graphql_speedups__ = ("attr", name, mode)``, where ``mode`` is ``"dict_or_getattr_none"``
+    (``root.get(name)`` for a ``dict``, else ``getattr(root, name, None)``) or
+    ``"getattr_strict"`` (``getattr(root, name)``), is read natively and never called; a callable
+    value is returned as is. An object type's ``is_type_of`` is called natively, once per
+    object, before any field is read, with the info of the enclosing field; a falsy answer is
+    graphql-core's invalid-return-type error and an awaitable answer is awaited first. Both are
+    read when a plan is built, so a schema must not be mutated once it has been executed.
+
+    Async execution is native too: an object or list whose slots hold awaitables returns an
+    awaitable that fills them in, as graphql-core's ``execute_fields`` does. That needs an
+    ``is_awaitable`` that is the ``execute_sync`` sentinel, graphql-core's own, or a hook marked
+    ``__graphql_speedups__ = ("is_awaitable", "builtins_not_awaitable")``, which promises to
+    be False for exact ``str``, ``int``, ``float``, ``bool``, ``None``, ``list``, ``dict`` and
+    ``tuple`` values (the walk never asks about those).
 
     The native path hooks ``complete_object_value`` and ``complete_list_value``. An executor
-    that cannot use it (async, middleware, custom field resolver, abort signal, non-static
-    document, a class overriding a method the native path skips) or whose operation has no
-    native plan anywhere is turned into a
+    that cannot use it (an unmarked ``is_awaitable``, middleware, custom field resolver, abort
+    signal, non-static document, a class overriding a method the native path skips) or whose
+    operation has no native plan anywhere is turned into a
     derived fallback class, whose hooks are graphql-core's own (or the next ones in the MRO
     behind ``FastExecutor``), so it pays no override cost. Subclasses are swapped too, unless
     they override a hook themselves: such a subclass keeps the hook, because its override
@@ -257,9 +475,11 @@ class FastExecutor(IncrementalExecutor):
         super().__init__(*args, **kwargs)
         # Shared with sub-executors, which are shallow copies.
         self._plans: dict[tuple[int, int], tuple[FieldDetailsList, Any]] = {}
+        # The graphql-core internals the classification needs exist only with the native path.
+        self._aw = _awaitable_mode(self.is_awaitable) if _native is not None else _UNSUPPORTED
         self._fast = (
             _native is not None
-            and self.is_awaitable is assume_not_awaitable
+            and self._aw is not _UNSUPPORTED
             and (self.middleware_manager is None or not self.middleware_manager.middlewares)
             and not _overrides_skipped(type(self))
             and self.field_resolver is default_field_resolver
@@ -387,7 +607,7 @@ class FastExecutor(IncrementalExecutor):
                 entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
             )
             if plan is not None:
-                completed = plan.complete(result, self, info, path, field_details_list)
+                completed = plan.complete(result, self, info, path, field_details_list, self._aw)
                 if completed is not ABORT:
                     return completed  # type: ignore[no-any-return]
         return _complete_object_value(
@@ -424,7 +644,7 @@ class FastExecutor(IncrementalExecutor):
                 entry[1] if entry is not None else self._plan_for(return_type, field_details_list)
             )
             if plan is not None:
-                completed = plan.complete(result, self, info, path, field_details_list)
+                completed = plan.complete(result, self, info, path, field_details_list, self._aw)
                 if completed is not ABORT:
                     return completed  # type: ignore[no-any-return]
         return _complete_list_value(
@@ -457,7 +677,7 @@ class FastExecutor(IncrementalExecutor):
         spec = self._spec(return_type, fdl)
         if spec is None or _native is None:
             return None
-        return _native.Plan(spec, Undefined, Mapping, ABORT)
+        return _native.Plan(spec, Undefined, Mapping, ABORT, _GLUE)
 
     def _spec(self, type_: GraphQLOutputType, fdl: FieldDetailsList) -> tuple[Any, ...] | None:
         """Describe a type and its selection as nested tuples, or None if not eligible.
@@ -490,36 +710,64 @@ class FastExecutor(IncrementalExecutor):
         type_: GraphQLOutputType,
         fdl: FieldDetailsList,
     ) -> tuple[Any, ...] | None:
-        """Describe an object selection, or None if any field needs graphql-core.
+        """Describe an object selection, or None if graphql-core should complete it all.
 
-        Each field is ``(response key, name, node, field definition, parent type, fdl, nodes)``.
+        A field graphql-core must resolve itself (an unmarked custom resolver, arguments, a type
+        with no native completion such as an interface or a union) becomes a ``("delegate",)``
+        node: the walk hands it to ``execute_field``. A resolver marked
+        ``__graphql_speedups__ = ("attr", name, mode)`` (see ``_read_marker``) is read natively.
+        The object type's ``is_type_of`` is snapshotted here, like ``resolve``: it is called at
+        the top of the object's walk, and replacing it on a schema that already has plans is not
+        seen (schemas must not be mutated once executed). The object is native
+        when at least one field is natively readable, or when no field needs delegating.
+        Defer usages and fragment variables exclude the whole object: ``execute_field`` would
+        run without the delivery context graphql-core passes for them.
+
+        Each field is ``(response key, name, node, field definition, parent type, fdl, nodes,
+        read)`` where ``read`` is None for the stock read or ``(mode, attribute name)``. The
+        node is ``("object", nullable, type, fields, object type, is_type_of or None)``.
         """
-        if object_type.is_type_of is not None:
-            return None
         grouped, new_defer_usages, forbidden = self.collect_subfields(object_type, fdl)
         if new_defer_usages or forbidden:
             return None
         fields: list[tuple[Any, ...]] = []
+        native = delegated = 0
         for response_name, group in grouped.items():
-            if any(d.defer_usage or d.fragment_variable_values or d.node.arguments for d in group):
+            if any(d.defer_usage or d.fragment_variable_values for d in group):
                 return None
             name = group[0].node.name.value
             nodes = tuple(d.node for d in group)
             if name == "__typename":
                 const = ("const", object_type.name)
-                fields.append((response_name, name, const, None, object_type, group, nodes))
+                fields.append((response_name, name, const, None, object_type, group, nodes, None))
                 continue
-            field_def = None if name.startswith("__") else self.schema.get_field(object_type, name)
+            field_def = self.schema.get_field(object_type, name)
+            if field_def is None:
+                return None
+            sub = read = None
             # An explicit default_field_resolver (django-graphex compiles plain fields that
             # way) is what graphql-core runs for resolve=None too, so both are native.
-            resolve = field_def.resolve if field_def is not None else None
-            if field_def is None or resolve not in (None, default_field_resolver) or field_def.args:
-                return None
-            sub = self._spec(field_def.type, group)
+            if not field_def.args and not any(d.node.arguments for d in group):
+                stock = field_def.resolve in (None, default_field_resolver)
+                read = None if stock else _read_marker(field_def.resolve)
+                if stock or read is not None:
+                    sub = self._spec(field_def.type, group)
             if sub is None:
-                return None
-            fields.append((response_name, name, sub, field_def, object_type, group, nodes))
-        return ("object", nullable, type_, tuple(fields))
+                sub = _DELEGATE
+                delegated += 1
+            else:
+                native += 1
+            fields.append((response_name, name, sub, field_def, object_type, group, nodes, read))
+        if delegated and not native:
+            return None  # nothing to read natively: graphql-core completes it with no walk
+        return (
+            "object",
+            nullable,
+            type_,
+            tuple(fields),
+            object_type,
+            object_type.is_type_of or None,
+        )
 
 
 class _FallbackExecutor(FastExecutor):

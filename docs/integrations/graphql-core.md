@@ -1,6 +1,6 @@
 # graphql-core
 
-The reference integration: plain graphql-core 3.3.2, run synchronously.
+The reference integration: plain graphql-core 3.3.2, run synchronously or asynchronously (async needs 0.2.0, unreleased).
 
 ## Install
 
@@ -52,13 +52,17 @@ resolver and completed in Rust.
 
 ## Observed
 
-| Entry point | Result equals plain | Native path | How it was observed |
-|-------------|---------------------|-------------|---------------------|
-| `execute_sync` | yes | **yes** | executor stayed `FastExecutor`; `execute_field` calls 5 → 1 |
-| `graphql_sync` | yes | **yes** | same |
+| Entry point | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+|-------------|---------------------|-------------------------------|---------------------------------|---------------------|
+| `execute_sync` | yes | **yes** | **yes** | executor stayed `FastExecutor`; `execute_field` calls 5 → 1 |
+| `graphql_sync` | yes | **yes** | **yes** | same |
 
-Versions: graphql-core 3.3.2, graphql-core-speedups 0.1.0.
+Versions: graphql-core 3.3.2, graphql-core-speedups 0.1.0 (released) and 0.2.0 (built from the
+`feat/framework-reach` branch, unreleased).
 
-!!! warning "Async"
-    `await graphql(...)` and `execute(...)` accept `executor_class=FastExecutor` too, but run
-    graphql-core's own code. See [Web frameworks](web-frameworks.md) for what that means in an ASGI app.
+!!! info "Async"
+    `await graphql(...)` and `execute(...)` accept `executor_class=FastExecutor` too. With 0.1.0 they ran
+    graphql-core's own code. With 0.2.0 (unreleased) `await graphql(...)` took the native path in the async
+    Django, FastAPI and Litestar handlers of [Web frameworks](web-frameworks.md): graphql-core passes its own
+    `is_awaitable`, which `FastExecutor` accepts, and an awaitable is completed like graphql-core completes it.
+    `execute(...)` was not run on its own.

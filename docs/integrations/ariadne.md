@@ -55,20 +55,21 @@ from graphql_core_speedups import FastExecutor
 app = GraphQL(schema, execution_context_class=FastExecutor)
 ```
 
-This works and returns the same payload as `GraphQL(schema)`, but it executes asynchronously, so there is no
-native path. For the native path in an ASGI stack, call `graphql_sync` from a sync handler; see
-[Web frameworks](web-frameworks.md).
+This works and returns the same payload as `GraphQL(schema)`. It executes asynchronously: with 0.1.0 that meant
+no native path; with 0.2.0 (unreleased) it is native. With 0.1.0, the native path in an ASGI stack needed
+`graphql_sync` from a sync handler; see [Web frameworks](web-frameworks.md).
 
 ## Observed
 
-| Entry point | Result equals plain | Native path | How it was observed |
-|-------------|---------------------|-------------|---------------------|
-| `graphql_sync(..., execution_context_class=FastExecutor)` | yes | **yes** | executor stayed `FastExecutor`; `execute_field` calls 5 → 1 |
-| `await graphql(..., execution_context_class=FastExecutor)` | yes | no | executor became `_FallbackExecutor`; calls 5 → 5 |
-| `ariadne.asgi.GraphQL(..., execution_context_class=FastExecutor)` | yes (HTTP 200, same JSON) | no | executor became `_FallbackExecutor` |
+| Entry point | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+|-------------|---------------------|-------------------------------|---------------------------------|---------------------|
+| `graphql_sync(..., execution_context_class=FastExecutor)` | yes | **yes** | **yes** | executor stayed `FastExecutor`; `execute_field` calls 5 → 1 |
+| `await graphql(..., execution_context_class=FastExecutor)` | yes | no | **yes** | 0.1.0: executor became `_FallbackExecutor`, calls 5 → 5. 0.2.0: executor stayed `FastExecutor` with graphql-core's `is_awaitable`, calls 5 → 1 |
+| `ariadne.asgi.GraphQL(..., execution_context_class=FastExecutor)` | yes (HTTP 200, same JSON) | no | **yes** | 0.1.0: executor became `_FallbackExecutor`. 0.2.0: executor stayed `FastExecutor` (`is_awaitable`) |
 
-Versions: ariadne 1.1.1, graphql-core 3.3.2, graphql-core-speedups 0.1.0. The v0.1 probe output is in
-`bench/results/v0.1/frameworks/ariadne.txt`.
+Versions: ariadne 1.1.1, graphql-core 3.3.2, graphql-core-speedups 0.1.0 (released) and 0.2.0 (built from the
+`feat/framework-reach` branch, unreleased). The v0.1 probe output is in
+`bench/results/v0.1/frameworks/ariadne.txt`, the 0.2.0 one in `bench/results/v0.2/frameworks/ariadne.txt`.
 
 !!! tip "Keep fields on the default resolver"
     The speed-up depends on how much of the response avoids custom resolvers. A resolver on `Query.people`

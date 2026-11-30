@@ -86,6 +86,7 @@ nav:
   - User Guide:
     - How it works: usage/how-it-works.md
     - Correctness: usage/correctness.md
+    - Markers: usage/markers.md
     - Limitations: usage/limitations.md
   - Integrations:
     - Overview: integrations/index.md

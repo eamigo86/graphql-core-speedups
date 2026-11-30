@@ -4,10 +4,13 @@
 models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same range as `graphql-core-speedups`).
 `FastExecutor` plugs into its views and returns identical results.
 
-!!! warning "No speed-up yet"
-    With django-graphex 4.4.0 the native path is **not** reached, for two reasons that sit in
-    django-graphex. See [What reaches the native path](#what-reaches-the-native-path). The steps below are
-    safe to follow: results are identical. They prepare the setup for the day the blockers go away.
+!!! warning "No speed-up with django-graphex 4.4.0"
+    With the released django-graphex 4.4.0 the native path is **not** reached, with `graphql-core-speedups`
+    0.1.0 or with 0.2.0 (unreleased). Its resolvers and its `is_awaitable` hook carry no
+    [markers](../usage/markers.md), which 0.2.0 needs. A separate django-graphex pull request adds them; it is
+    not part of 4.4.0, and until a django-graphex release contains it, the outcome below does not change.
+    See [What reaches the native path](#what-reaches-the-native-path). The steps below are safe to follow:
+    results are identical.
 
 ## Install
 
@@ -24,7 +27,8 @@ models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same ran
     ```
 
 django-graphex needs Python 3.12 or newer and Django 5.2 or newer. Observed here with django-graphex 4.4.0,
-Django 6.1.3, graphql-core 3.3.2 and graphql-core-speedups 0.1.0.
+Django 6.1.3, graphql-core 3.3.2 and graphql-core-speedups 0.1.0 (released); the 0.2.0 (unreleased) re-run used a build of the
+`feat/framework-reach` branch.
 
 ## Settings
 
@@ -81,28 +85,35 @@ same result as the synchronous call, and the same executor outcome (not native, 
 
 ## What reaches the native path
 
-Nothing in a model-backed schema, today. Two independent blockers, both verified against 4.4.0:
+Nothing in a model-backed schema, with django-graphex 4.4.0. Two independent blockers, both verified against
+4.4.0 and unchanged by 0.2.0 (unreleased), because 0.2.0 reads a resolver natively only with a marker:
 
 1. **Every model field gets a private resolver closure.** Each field of `BookType` (`id`, `title`, `pages`,
    `author`, ...) has `resolve = _to_graphql_field.<locals>._default_resolver`. The native path requires
    graphql-core's default resolver, so these fields stay in graphql-core. Relation list fields use
    `partial(DjangoNestedListObjectField.list_resolver)`; choices fields use
    `_compile_choices_enum_field.<locals>._default_resolver`
-   (see `bench/results/v0.1/frameworks/django-graphex.txt` for every field kind).
+   (see `bench/results/v0.1/frameworks/django-graphex.txt` for every field kind, and
+   `bench/results/v0.2/frameworks/django-graphex.txt` for the 0.2.0 probe). With 0.2.0 a resolver of that
+   kind would be read natively if it carried `("attr", name, "dict_or_getattr_none")`, which is exactly what
+   the closure does for a plain scalar; 4.4.0 does not set it.
 2. **The view passes `is_awaitable=track_awaitable`.** The view runs graphql-core with its own
    `track_awaitable` predicate (to close unstarted coroutines). `FastExecutor` takes the native path only
-   when `is_awaitable` is graphql-core's synchronous sentinel, so every execution through the view falls
-   back, even for a schema with no model fields.
+   when `is_awaitable` is graphql-core's synchronous sentinel, graphql-core's own, or a hook with the
+   [`is_awaitable` marker](../usage/markers.md#is_awaitable-hooks); `track_awaitable` has none in 4.4.0, so every execution
+   through the view falls back, even for a schema with no model fields.
 
 The second point was checked with a schema that has no resolver closures: a plain `ObjectType` with
 `CharField` and `IntField`, whose `resolve` is graphql-core's `default_field_resolver`.
 
-| Execution | Result equals plain | Native path | How it was observed |
-|-----------|---------------------|-------------|---------------------|
-| Model schema, `GraphQLView.as_view(executor_class=FastExecutor)` | yes | no | executor became `_FallbackExecutor`; `execute_field` calls 21 → 21; `is_awaitable` was `track_awaitable` |
-| Same view as a subclass with `executor_class = FastExecutor` | yes | no | same |
-| Plain (non-model) schema through the view | yes | no | executor became `_FallbackExecutor`; calls 3 → 3 |
-| Same plain schema, `graphql_sync(schema.graphql_schema, ..., executor_class=FastExecutor)`, **without the view** | yes | **yes** | executor stayed `FastExecutor`; calls 3 → 1 |
+| Execution | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+|-----------|---------------------|-------------------------------|---------------------------------|---------------------|
+| Model schema, `GraphQLView.as_view(executor_class=FastExecutor)` | yes | no | no | executor became `_FallbackExecutor`; `execute_field` calls 21 → 21; `is_awaitable` was `track_awaitable` |
+| Same view as a subclass with `executor_class = FastExecutor` | yes | no | no | same |
+| Plain (non-model) schema through the view | yes | no | no | executor became `_FallbackExecutor`; calls 3 → 3 |
+| Same plain schema, `graphql_sync(schema.graphql_schema, ..., executor_class=FastExecutor)`, **without the view** | yes | **yes** | **yes** | executor stayed `FastExecutor`; calls 3 → 1 |
+
+All versions: django-graphex 4.4.0 from PyPI, Django 6.1.3, graphql-core 3.3.2.
 
 The last row shows that the blocker is the view, not django-graphex's schema objects. It also bypasses what
 the view provides (validation, caching, depth and cost limits, error formatting, atomic mutations), so it is
@@ -111,7 +122,7 @@ a diagnostic, not a recommendation.
 ## What you get today
 
 - Identical results.
-- No speed-up: the executor is built, then falls back to graphql-core's own completion.
+- No speed-up with 4.4.0: the executor is built, then falls back to graphql-core's own completion.
 - The cost of building `FastExecutor` and falling back through django-graphex's view: **not measured**. The
   only measured fallback overhead is for introspection (0.99×) and for Strawberry's own executor (1.01×);
   see [Framework reach](../v0.1/results.md#framework-reach). Do not read either as a django-graphex figure.
@@ -125,8 +136,9 @@ Swap `FastExecutor` for the `CheckedExecutor` from
 GraphQLView.as_view(schema=schema, executor_class=CheckedExecutor)
 ```
 
-With django-graphex 4.4.0 it prints `native path: False` for the model schema, and for the plain schema too.
-`True` would mean django-graphex or this package changed.
+With django-graphex 4.4.0 it prints `native path: False` for the model schema, and for the plain schema too,
+with 0.1.0 and with 0.2.0 (unreleased). `True` would mean a django-graphex release with markers, or a
+different version of this package.
 
 ## Troubleshooting
 
@@ -134,16 +146,16 @@ With django-graphex 4.4.0 it prints `native path: False` for the model schema, a
 |---------|-------|------------|
 | `ImproperlyConfigured`: `executor_class and execution_context_class must reference the same class` | both arguments given, with different classes (observed) | pass only `executor_class` |
 | HTTP 500 with "Async execution is not supported by this HTTP view" | a resolver or middleware returns an awaitable (observed with an `async def` resolver) | make it synchronous; `FastExecutor` is not the cause |
-| Results are right but nothing is faster | expected today (see above) | none yet |
+| Results are right but nothing is faster | expected with 4.4.0 (see above) | wait for a django-graphex release with markers |
 
-## Possible future work
+## Markers (unreleased)
 
-v0.1 found two things that would have to change before django-graphex benefits:
+What `FastExecutor` 0.2.0 (unreleased) needs from django-graphex is on the django-graphex side, in a separate
+pull request that is not part of this repository or of 4.4.0:
 
-- django-graphex would give plain scalar model fields graphql-core's default resolver (or no resolver)
-  instead of a private closure, where reading the attribute is equivalent.
-- The view would need to execute synchronously with graphql-core's own `is_awaitable`, or
-  `FastExecutor` would need to support an `is_awaitable` hook (RFC v0.2 scope).
+- the plain closures marked `("attr", name, "dict_or_getattr_none")`;
+- `track_awaitable` marked `("is_awaitable", "builtins_not_awaitable")`.
 
-These are options, not plans, and neither project has committed to them. django-graphex was not modified.
-See [Framework reach](../v0.1/results.md#framework-reach) and [Limitations](../usage/limitations.md).
+The contract is in [Markers](../usage/markers.md). Until a django-graphex release contains them, the
+observations above stand. No numbers are given here for a marked django-graphex: they would be measurements
+of a build that is not released, and none is recorded in this repository. See [Limitations](../usage/limitations.md).
