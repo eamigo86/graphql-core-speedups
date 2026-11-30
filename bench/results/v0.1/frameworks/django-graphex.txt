@@ -20,6 +20,6 @@ executors built with FastExecutor: 1
   abort_signal is None: True
   document static: True
   class keeps skipped methods: True
-  _fast: False; hook kept: _FallbackExecutor
+  _fast: False; class after init: _FallbackExecutor
 execute_field calls: 21 without, 21 with FastExecutor; identical results: True
 native path: no - blocked by: is_awaitable is the sync sentinel

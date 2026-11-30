@@ -2,9 +2,11 @@
 
 One invocation per framework, each in its own uv environment (their graphql-core ranges
 differ), prints a short report and writes ``bench/results/v0.1/frameworks/NAME.txt``. From the
-repo root, with ``.`` building the accelerator (Rust, about a minute):
+repo root, with ``.`` building the accelerator (Rust, about a minute). ``--no-cache`` matters:
+uv does not rebuild a cached local directory when only its sources change, so without it the
+report can silently measure an older build.
 
-    RUN="uv run --no-project -q --python 3.12"
+    RUN="uv run --no-cache --no-project -q --python 3.12"
     $RUN --with strawberry-graphql --with . python -I bench/frameworks.py strawberry
     $RUN --with ariadne --with . python -I bench/frameworks.py ariadne
     $RUN --with graphene python -I bench/frameworks.py graphene
@@ -22,6 +24,7 @@ annotations``: Strawberry must evaluate the annotations of the function-local cl
 import importlib.metadata as md
 import json
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +33,7 @@ from graphql import default_field_resolver, get_named_type, is_object_type
 from graphql.pyutils import camel_to_snake
 
 OUT: list[str] = []
+FAILED: list[str] = []
 
 
 def say(line: str) -> None:
@@ -150,7 +154,7 @@ def probe(run: Any, executor_class: Any) -> None:
         say(f"  middleware manager: {mw}")
         for key in list(checks)[2:]:
             say(f"  {key}: {checks[key]}")
-        say(f"  _fast: {e._fast}; hook kept: {type(e).__name__}")
+        say(f"  _fast: {e._fast}; class after init: {type(e).__name__}")
     say(
         f"execute_field calls: {n_plain} without, {n_fast} with FastExecutor; "
         f"identical results: {plain == fast}"
@@ -238,6 +242,78 @@ def strawberry_report() -> None:
         "query { people { name age } }"
     )
     probe(run, Fast)
+    strawberry_overhead(Fast, StrawberryGraphQLCoreExecutionContext)
+
+
+def strawberry_overhead(fast_class: Any, plain_class: Any) -> None:
+    """Gate the cost of ``Fast`` over Strawberry's own execution context on a larger response.
+
+    Both schemas are built once, outside the timed calls. The target is the one of
+    ``bench/compare.py``'s fallback criterion: at most 5 % slower, speed-up at least 0.95x.
+
+    Args:
+        fast_class: The ``FastExecutor`` subclass under test.
+        plain_class: Strawberry's own execution context class.
+    """
+    import strawberry
+
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+    from bench._harness import measure_interleaved
+
+    @strawberry.type
+    class Friend:
+        """A person without friends of their own (local classes cannot self-reference)."""
+
+        name: str
+        age: int
+
+    @strawberry.type
+    class Human:
+        """A person with three friends."""
+
+        name: str
+        age: int
+        friends: list[Friend]
+
+    @strawberry.type
+    class GateQuery:
+        """The query root, returning 1,000 people."""
+
+        @strawberry.field
+        def people(self) -> list[Human]:
+            """Return 1,000 people with three friends each.
+
+            Returns:
+                The people.
+            """
+            return [
+                Human(
+                    name=f"p{i}",
+                    age=i,
+                    friends=[Friend(name=f"f{j}", age=j) for j in range(3)],
+                )
+                for i in range(1000)
+            ]
+
+    query = "{ people { name age friends { name age } } }"
+    schemas = {
+        "plain": strawberry.Schema(query=GateQuery, execution_context_class=plain_class),
+        "fast": strawberry.Schema(query=GateQuery, execution_context_class=fast_class),
+    }
+    results = {name: schema.execute_sync(query) for name, schema in schemas.items()}
+    assert results["fast"].data == results["plain"].data
+    assert results["fast"].errors == results["plain"].errors
+    m = measure_interleaved({name: partial(s.execute_sync, query) for name, s in schemas.items()})
+    for name, meas in m.items():
+        say(f"gate {name}: median {meas.median_s * 1e3:.3f} ms, IQR {meas.iqr_pct:.1f} %")
+    speedup = m["plain"].median_s / m["fast"].median_s
+    ok = speedup >= 0.95
+    say(
+        f"gate: 1,000 people x 3 friends, own executor / Fast = {speedup:.2f}x "
+        f"(target >= 0.95x): {'PASS' if ok else 'FAIL'}"
+    )
+    if not ok:
+        FAILED.append("strawberry")
 
 
 def ariadne_report() -> None:
@@ -464,6 +540,8 @@ def main() -> None:
     out = Path(__file__).parent / "results" / "v0.1" / "frameworks"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{name}.txt").write_text("\n".join(OUT) + "\n")
+    if FAILED:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

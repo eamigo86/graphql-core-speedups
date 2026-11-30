@@ -8,6 +8,6 @@ executors built with FastExecutor: 1
   abort_signal is None: True
   document static: True
   class keeps skipped methods: True
-  _fast: True; hook kept: FastExecutor
+  _fast: True; class after init: FastExecutor
 execute_field calls: 7 without, 1 with FastExecutor; identical results: True
 native path: yes
