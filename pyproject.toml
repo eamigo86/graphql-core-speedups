@@ -6,6 +6,8 @@ build-backend = "maturin"
 name = "graphql-core-speedups"
 description = "Optional Rust accelerator for graphql-core execution."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dynamic = ["version"]
 # Exact pin: the accelerator hooks graphql-core internals; see docs/v0.1/results.md.

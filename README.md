@@ -106,3 +106,7 @@ HYPOTHESIS_PROFILE=ci uv run pytest -q tests/test_differential.py
 sh tests/upstream/run.sh
 uv run python -m bench.compare             # interleaved plain-vs-fast timings and verdicts
 ```
+
+## License
+
+[MIT](LICENSE).
