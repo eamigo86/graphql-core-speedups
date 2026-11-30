@@ -1,7 +1,7 @@
 # Markers
 
-!!! info "0.2.0 (unreleased)"
-    Markers exist on the `feat/framework-reach` branch (0.2.0). They are not in the released 0.1.0. A
+!!! info "Since 0.2.0"
+    Markers appeared in 0.2.0 (shipped in 0.3.0). They are not in 0.1.0. A
     marker on a released library version needs a release of that library, so none of the released
     frameworks carries one yet; see [Integrations](../integrations/index.md).
 

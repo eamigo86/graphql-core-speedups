@@ -42,7 +42,7 @@ models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same ran
     ```
 
 django-graphex needs Python 3.12 or newer and Django 5.2 or newer. Observed here with django-graphex 4.4.0,
-Django 6.1.3, graphql-core 3.3.2 and graphql-core-speedups 0.1.0 (released); the 0.2.0 (unreleased) re-run used a build of the
+Django 6.1.3, graphql-core 3.3.2 and graphql-core-speedups 0.1.0 (released); the 0.2.0 re-run used a build of the
 `feat/framework-reach` branch.
 
 ## Settings
@@ -101,7 +101,7 @@ same result as the synchronous call, and the same executor outcome (not native, 
 ## What reaches the native path
 
 Nothing in a model-backed schema, with django-graphex 4.4.0. Two independent blockers, both verified against
-4.4.0 and unchanged by 0.2.0 (unreleased), because 0.2.0 reads a resolver natively only with a marker:
+4.4.0 and unchanged by 0.2.0, because 0.2.0 reads a resolver natively only with a marker:
 
 1. **Every model field gets a private resolver closure.** Each field of `BookType` (`id`, `title`, `pages`,
    `author`, ...) has `resolve = _to_graphql_field.<locals>._default_resolver`. The native path requires
@@ -121,7 +121,7 @@ Nothing in a model-backed schema, with django-graphex 4.4.0. Two independent blo
 The second point was checked with a schema that has no resolver closures: a plain `ObjectType` with
 `CharField` and `IntField`, whose `resolve` is graphql-core's `default_field_resolver`.
 
-| Execution | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+| Execution | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 | How it was observed |
 |-----------|---------------------|-------------------------------|---------------------------------|---------------------|
 | Model schema, `GraphQLView.as_view(executor_class=FastExecutor)` | yes | no | no | executor became `_FallbackExecutor`; `execute_field` calls 21 → 21; `is_awaitable` was `track_awaitable` |
 | Same view as a subclass with `executor_class = FastExecutor` | yes | no | no | same |
@@ -152,7 +152,7 @@ GraphQLView.as_view(schema=schema, executor_class=CheckedExecutor)
 ```
 
 With django-graphex 4.4.0 it prints `native path: False` for the model schema, and for the plain schema too,
-with 0.1.0 and with 0.2.0 (unreleased). `True` would mean a django-graphex release with markers, or a
+with 0.1.0 and with 0.2.0. `True` would mean a django-graphex release with markers, or a
 different version of this package.
 
 ## Troubleshooting
@@ -174,9 +174,9 @@ What `FastExecutor` needs from django-graphex is on the django-graphex side, in 
 The contract is in [Markers](../usage/markers.md). Until a django-graphex release contains them, the
 observations above stand for users of 4.4.0.
 
-### Measured with the markers (0.3.0, both unreleased)
+### Measured with the markers (0.3.0)
 
-`graphql-core-speedups` 0.3.0 (unreleased) with django-graphex from the markers branch (commit `f70e895`),
+`graphql-core-speedups` 0.3.0 with django-graphex from the markers branch (commit `f70e895`),
 through the real `GraphQLView` with `middleware=[]`, a model schema in in-memory SQLite, timed with and without
 `FastExecutor`, interleaved ([0.3.0 results](../v0.3/results.md)). Custom resolvers are called natively, so
 the whole model schema is native, `execute_field` 2002 → 1:

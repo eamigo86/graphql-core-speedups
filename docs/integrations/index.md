@@ -5,11 +5,11 @@ steps and the entry point for one library, and says what you get today. Every sn
 the real library; the pages state what was observed, and with which version of `graphql-core-speedups`.
 
 !!! info "Two versions of the same observations"
-    - **0.1.x (released).** Observed with `graphql-core-speedups` 0.1.0, the only version on PyPI. Only
+    - **0.1.x.** Observed with `graphql-core-speedups` 0.1.0. Only
       synchronous execution was native, and only when every field of an object was plain.
-    - **0.2.0 (unreleased).** Observed on the `feat/framework-reach` branch, built from the working tree.
-      Async execution is native, and objects with some custom-resolver fields are native too. Not on PyPI.
-    - **0.3.0 (unreleased).** Measured on the `feat/native-resolvers` branch, with timings, for every
+    - **0.2.0.** Observed on a build from the `feat/framework-reach` branch (never published on its own;
+      shipped in 0.3.0). Async execution is native, and objects with some custom-resolver fields are native too.
+    - **0.3.0.** Measured with timings, for every
       framework: [0.3.0 results](../v0.3/results.md). Custom resolvers are called from the native walk, so
       a field with a resolver no longer ends the native path for its object.
 
@@ -25,7 +25,7 @@ and when `is_awaitable` is graphql-core's sync sentinel, graphql-core's own, or 
 
 That has two consequences:
 
-- **Async execution is native in 0.2.0 (unreleased).** `await graphql(...)`, ASGI apps, async views and
+- **Async execution is native in 0.2.0.** `await graphql(...)`, ASGI apps, async views and
   `async def` routes use graphql-core's own `is_awaitable`, so they take the native path. In 0.1.x they
   returned the same results but ran graphql-core's own code.
 - **A library can still block the native path.** A library that passes its own `is_awaitable` hook without a
@@ -35,10 +35,10 @@ That has two consequences:
 
 ## Overview
 
-| Library | Entry point | Native path, 0.1.x (released) | Native path, 0.2.0 (unreleased) | Measured, 0.3.0 (unreleased) | Web frameworks |
+| Library | Entry point | Native path, 0.1.x (released) | Native path, 0.2.0 | Measured, 0.3.0 | Web frameworks |
 |---------|-------------|-------------------------------|---------------------------------|------------------------------|----------------|
 | [graphql-core](graphql-core.md) 3.3.1, 3.3.2 | `executor_class=FastExecutor` | **yes**, `execute_sync` / `graphql_sync` only | **yes**, sync and async (`graphql`, `execute`) | native; large 17.275× sync, 12.448× async | [Django, FastAPI, Litestar](web-frameworks.md) |
-| [django-graphex](django-graphex.md) 4.4.0 | `GraphQLView.as_view(executor_class=FastExecutor)` | no | no: the released view has no markers yet; a separate django-graphex PR adds them | 4.4.0: no native path, 0.995× large. With the unreleased markers PR #271: native (`execute_field` 2002 → 1), 1.667× large; the gain is not significant ([why](../v0.3/results.md#why-each-case-gains-or-not)) | Django only |
+| [django-graphex](django-graphex.md) 4.4.0 | `GraphQLView.as_view(executor_class=FastExecutor)` | no | no: the released view has no markers yet; a separate django-graphex PR adds them | 4.4.0: no native path, 0.995× large. With the markers PR #271 (not in a release yet): native (`execute_field` 2002 → 1), 1.667× large; the gain is not significant ([why](../v0.3/results.md#why-each-case-gains-or-not)) | Django only |
 | [Strawberry](strawberry.md) 0.341.3 | `execution_context_class=Fast`, a `FastExecutor` combined with Strawberry's context | no | no: its hook and basic-field resolvers are unmarked | no native path as shipped: 0.994× large (sync), 0.998× (async) | [Django, FastAPI, Litestar](web-frameworks.md) |
 | [Ariadne](ariadne.md) 1.1.1 | `graphql_sync(..., execution_context_class=FastExecutor)` | **yes**, `graphql_sync` only | **yes**, `graphql_sync`, the async `graphql()` and the ASGI `GraphQL` app | native; large 17.004× sync, 11.878× async | [Django, FastAPI, Litestar](web-frameworks.md) |
 | [Graphene](graphene.md) 3.4.3 | none | not compatible: needs graphql-core `<3.3` | not compatible | not compatible; not timed | none |
@@ -75,7 +75,7 @@ class CheckedExecutor(FastExecutor):
 ```
 
 Pass `CheckedExecutor` where you would pass `FastExecutor`. Observed with graphql-core 3.3.2, with
-`graphql-core-speedups` 0.1.0 and with 0.2.0 (unreleased); the two agree on every row:
+`graphql-core-speedups` 0.1.0 and with 0.2.0; the two agree on every row:
 
 | Execution | Printed |
 |-----------|---------|

@@ -1,8 +1,6 @@
 # 0.3.0 — Results: real gain per framework
 
-!!! warning "0.3.0 is unreleased"
-    These figures are for the `feat/native-resolvers` branch (not tagged, not on PyPI). PyPI has only 0.1.0;
-    its figures are in [v0.1 results](../v0.1/results.md).
+These figures are for 0.3.0. The 0.1.0 figures are in [v0.1 results](../v0.1/results.md).
 
 **Every framework was timed with and without `FastExecutor`: large responses gain 8–17× where the native
 path applies, small web queries gain 1.015–1.056×, Strawberry and django-graphex 4.4.0 gain nothing as shipped,
@@ -24,7 +22,7 @@ Speed-up = median without `FastExecutor` / median with it. "Native" is whether t
 | Strawberry, (b) markers applied by the harness: **potential, not Strawberry's current behaviour** | `execute_sync` | 16.963× | 1.056× | 5.749× | yes |
 | | `execute` (async) | 16.927× | 1.045× | 5.594× | yes |
 | **django-graphex** 4.4.0 (PyPI) | `GraphQLView` | 0.995× | 0.968× | 1.001× | no |
-| django-graphex with markers (branch `feat/speedups-markers`, django-graphex PR #271, **unreleased**) | `GraphQLView` | 1.667× | 1.040× | 1.675× | yes |
+| django-graphex with markers (branch `feat/speedups-markers`, django-graphex PR #271, **not in a release yet**) | `GraphQLView` | 1.667× | 1.040× | 1.675× | yes |
 | django-graphex with middleware scoping (django-graphex PR #273, **not in a release yet**), playground as configured | `GraphQLView` | 1.103× | 1.000× | not measured | yes |
 | **FastAPI** 0.165.0 | `def` + `graphql_sync` | 11.751× | 1.018× | not measured | yes |
 | | `async def` + `graphql` | 9.527× | 1.030× | not measured | yes |

@@ -1,6 +1,6 @@
 # graphql-core
 
-The reference integration: plain graphql-core 3.3.2, run synchronously or asynchronously (async needs 0.2.0, unreleased).
+The reference integration: plain graphql-core 3.3.2, run synchronously or asynchronously (async needs 0.2.0 or newer).
 
 ## Install
 
@@ -52,21 +52,21 @@ resolver and completed in Rust.
 
 ## Observed
 
-| Entry point | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+| Entry point | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 | How it was observed |
 |-------------|---------------------|-------------------------------|---------------------------------|---------------------|
 | `execute_sync` | yes | **yes** | **yes** | executor stayed `FastExecutor`; `execute_field` calls 5 → 1 |
 | `graphql_sync` | yes | **yes** | **yes** | same |
 
 Versions: graphql-core 3.3.2, graphql-core-speedups 0.1.0 (released) and 0.2.0 (built from the
-`feat/framework-reach` branch, unreleased).
+`feat/framework-reach` branch; shipped in 0.3.0).
 
-**0.3.0 measurement (unreleased).** Timed with and without `FastExecutor`, interleaved, large = 5,000
+**0.3.0 measurement.** Timed with and without `FastExecutor`, interleaved, large = 5,000
 persons ([0.3.0 results](../v0.3/results.md)): `execute_sync` 17.275× large, 3.954× small, 9.407× mixed;
 `execute` (async) 12.448× large, 1.919× small, 7.822× mixed. Native in every row.
 
 !!! info "Async"
     `await graphql(...)` and `execute(...)` accept `executor_class=FastExecutor` too. With 0.1.0 they ran
-    graphql-core's own code. With 0.2.0 (unreleased) `await graphql(...)` took the native path in the async
+    graphql-core's own code. With 0.2.0 `await graphql(...)` took the native path in the async
     Django, FastAPI and Litestar handlers of [Web frameworks](web-frameworks.md): graphql-core passes its own
     `is_awaitable`, which `FastExecutor` accepts, and an awaitable is completed like graphql-core completes it.
     `execute(...)` was not run on its own.

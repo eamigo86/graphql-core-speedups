@@ -4,9 +4,8 @@
 compiles a plan for each object selection and completes the natively readable fields in Rust. Everything
 else stays with graphql-core.
 
-!!! info "0.3.0 (unreleased) versus 0.1.x (released)"
-    This page describes 0.3.0, which is on the `feat/native-resolvers` branch (stacked on 0.2.0's
-    `feat/framework-reach`) and not released. PyPI has 0.1.0 only. In 0.1.x an object was native only when
+!!! info "0.3.0 versus 0.1.x"
+    This page describes 0.3.0. In 0.1.x an object was native only when
     **all** of its fields were plain, and only synchronous execution was native. In 0.2.0 a field with a
     custom resolver was still handed to graphql-core's `execute_field`. The earlier rules are kept in the
     [changelog](../changelog.md).

@@ -1,7 +1,7 @@
 # Strawberry
 
 Strawberry 0.341.3 runs on graphql-core 3.3.2. `FastExecutor` works with it and returns identical results,
-but Strawberry does not reach the native path, with the released 0.1.0 or with 0.2.0 and 0.3.0 (unreleased).
+but Strawberry does not reach the native path, with the released 0.1.0 or with 0.2.0 and 0.3.0.
 
 ## Install
 
@@ -55,14 +55,14 @@ The same `schema` works with Strawberry's routers and views; see
 
 Identical results and no speed-up. Observed:
 
-| Entry point | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+| Entry point | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 | How it was observed |
 |-------------|---------------------|-------------------------------|---------------------------------|---------------------|
 | `schema.execute_sync` | yes | no | no | executor became `_FallbackFast`; `execute_field` calls 5 → 5 |
 | `await schema.execute` | yes | no | no | same |
 | FastAPI `GraphQLRouter`, Django `GraphQLView`, Litestar controller | yes | no | no | executor became `_FallbackFast` with `optimized_is_awaitable`; calls 5 |
 
 Versions: strawberry-graphql 0.341.3, graphql-core 3.3.2, graphql-core-speedups 0.1.0 (released) and 0.2.0
-(built from the `feat/framework-reach` branch, unreleased).
+(built from the `feat/framework-reach` branch; shipped in 0.3.0).
 
 Strawberry always passes its own `is_awaitable` (`optimized_is_awaitable`), even from `execute_sync`. 0.2.0
 accepts the sync sentinel, graphql-core's own hook and a [marked](../usage/markers.md#is_awaitable-hooks) hook,
@@ -70,7 +70,7 @@ and Strawberry's is unmarked, so the whole operation stays in graphql-core. Its 
 field either: every field gets a resolver (`_get_basic_result`), which is unmarked, so each field would be
 delegated.
 
-**0.3.0 measurement (unreleased).** Timed with and without `FastExecutor`, Strawberry 0.341.3, interleaved,
+**0.3.0 measurement.** Timed with and without `FastExecutor`, Strawberry 0.341.3, interleaved,
 large = 5,000 persons ([0.3.0 results](../v0.3/results.md)):
 
 | Variant | Large | Small | Mixed | Native |
@@ -91,7 +91,7 @@ available, the combined class switches to graphql-core's own object and list com
 
 ## What would make it native
 
-0.2.0 (unreleased) reads `is_type_of` natively, which removes one blocker. Two things in Strawberry would
+0.2.0 reads `is_type_of` natively, which removes one blocker. Two things in Strawberry would
 still have to carry a [marker](../usage/markers.md):
 
 - `_get_basic_result`, the resolver of basic fields, would carry `("attr", name, "getattr_strict")` for the
