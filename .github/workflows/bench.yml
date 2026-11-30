@@ -1,0 +1,46 @@
+# Wall-clock benchmarks on Linux x86-64, run by hand (Actions → Benchmarks (Linux) → Run workflow).
+#
+# GitHub-hosted runners are shared machines, so a single run is noisy: the harness interleaves plain
+# graphql-core and FastExecutor in one process, and results are quoted as ranges over several runs.
+# The reports are uploaded as an artifact; nothing is committed or published from here.
+name: Benchmarks (Linux)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: Benchmarks (Linux x86-64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      # Release profile (lto = "fat"), as in the published wheels.
+      - run: uv sync
+      - name: Record the machine
+        run: |
+          mkdir -p bench-out
+          {
+            echo "runner: ${RUNNER_NAME:-unknown} (${RUNNER_OS} ${RUNNER_ARCH})"
+            uname -a
+            lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz' || true
+            uv run python -c "import sys, graphql; print(sys.version); print('graphql-core', graphql.__version__)"
+          } | tee bench-out/machine.txt
+      - run: uv run python -m bench.compare --out bench-out/compare.json
+      - run: uv run python -m bench.overhead --out bench-out/overhead-introspection.txt
+      - run: uv run python -m bench.headroom --out bench-out/headroom-large.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-linux-${{ github.run_id }}
+          path: bench-out
+          if-no-files-found: error
