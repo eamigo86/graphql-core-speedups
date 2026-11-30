@@ -129,7 +129,10 @@ as strings:
 
 ```python
 {
-    "id": str(p.id), "name": p.name, "lastname": p.lastname, "age": p.age,
+    "id": str(p.id),
+    "name": p.name,
+    "lastname": p.lastname,
+    "age": p.age,
     "address": {"street": p.address.street, "number": p.address.number},
     "job": {"id": str(p.job.id), "org_name": p.job.org_name},
     "partner": {"id": str(p.partner.id), "name": p.partner.name},
