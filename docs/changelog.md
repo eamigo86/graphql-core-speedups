@@ -28,11 +28,12 @@ Set in `Cargo.toml`.
   documents without (`no_location=True`, AST built in code) keep identity keys. A plan built from another
   document object never exposes that document's nodes: the walk translates the field nodes it hands to
   graphql-core (`build_resolve_info`, `execute_field`, `handle_field_error`, `complete_value`, the awaitable
-  helpers, `invalid_return_type_error`) to the executed document's, found by offsets in a lazily built index,
+  helpers, `invalid_return_type_error`) to the executed document's, found by walking the two equal documents in lockstep,
   so `info.field_nodes[0] is` the current document's node and error `nodes` and `locations` are the current
   document's. Reusing one document object pays nothing for this. `bench/run.py` and `bench/compare.py` gain
-  `small-fresh` and `large-fresh`, which parse on every call. An AST edited after parsing while keeping its
-  `loc` is not told apart from the original; see [Limitations](usage/limitations.md).
+  `small-fresh` and `large-fresh`, which parse on every call. Every hit found by text is verified by AST
+  equality (operation and fragment definitions), so a `concat_ast` of other fragments or an AST edited after
+  parsing while keeping its `loc` is executed from its own nodes; see [Limitations](usage/limitations.md).
   Measured on one machine (Apple M3 Max, CPython 3.12.11, graphql-core 3.3.2, under load from unrelated
   processes), `bench.compare --repeat 21`, plain graphql-core against `FastExecutor`, interleaved, recorded in
   `bench/results/v0.3/compare-3.3.2.json`:

@@ -54,13 +54,16 @@ A plan is compiled once and kept in a module-level cache, together with two smal
 operation is static (no directives, no fragment variables) and whether it has a plan anywhere. Web
 frameworks parse the query on every request, so the caches are keyed by the **text** the document was
 parsed from and the offsets of its nodes (plus the schema type and the resolver mode), not by node identity.
-A document parsed again from the same text builds nothing: it finds the plans of the first one.
+A document parsed again from the same text builds nothing: it finds the plans of the first one, once its
+operation and fragment definitions are verified equal to the first document's (`==` on the ASTs, once per
+execution). A document that differs (an edited AST, other fragments) builds its own plans instead.
 
 Those plans hold the first document's AST nodes, which must never reach graphql-core. When a plan found
 by text was built from another document object, the walk is given a translator, decided once where the plan
 is found. Wherever it passes a field's nodes to Python (the resolve info, `execute_field`, the error
 boundary, the awaitable helpers, `invalid_return_type_error`) it asks the translator for the same field in
-the document being executed, found by offsets in an index built on first need and kept for the execution.
+the document being executed, found by walking the two equal documents in lockstep, on first need, once
+per execution.
 So `info.field_nodes[0]` is the current document's node, as in graphql-core, and so are the `nodes` and
 `locations` of an error. A plan used by the document it was built from has no translator and pays nothing.
 Documents without locations (`no_location=True`, AST built in code) keep identity keys. See

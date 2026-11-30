@@ -40,30 +40,41 @@ walk calls**. The first time the walk reaches such a field in the completion of 
 
 - `field.resolve` is the very object the plan calls (so `mock.patch.object(field, "resolve", ...)` and
   `field.resolve = None` are seen between executions);
+- when the field was built without arguments, `field.args` is still empty;
 - when the field's arguments were coerced once (no variables, all declared arguments specified scalars),
-  `field.args` is the same dict holding the same argument objects, each with the same `default_value` and
-  `default` objects as when the plan was built.
+  `field.args` is the same dict with the same keys, holding the same argument objects, each with the same
+  `default_value`, `default` and `out_name` objects as when the plan was built.
 
 On any difference every call of that field in that completion is handed to `execute_field`, which is correct
 and slower; the plan is not rebuilt. Not checked, and snapshotted as before: fields read natively without a
 call (the default resolver and [marked](markers.md) resolvers), markers, `is_type_of`, an argument's `type`,
-`out_name` or a mutated default value, arguments added to a field that had none, and a custom resolver that
+or a mutated default value, and a custom resolver that
 is not callable.
 
 ## Plans are shared by documents with the same text
 
-Web frameworks parse the query again on every request. The plan caches are therefore keyed by the text a
-document was parsed from and the offsets of its nodes (`node.loc`), together with the schema type, so a
-freshly parsed document of a query seen before builds no plan. A plan found this way was built from another
-document object, so the walk hands graphql-core only the current document's nodes: `info.field_nodes`, error
-`nodes` and locations are the ones of the document being executed.
+Web frameworks parse the query again on every request. The plan caches are therefore also keyed by the text
+a document was parsed from and the offsets of its nodes (`node.loc`), together with the schema type, so a
+freshly parsed document of a query seen before builds no plan. Such a hit is **verified**: the executed
+operation and fragment definitions must be equal (`==`, graphql-core's structural comparison of every key,
+locations included) to the ones the entry was built from, and the check runs once per execution. A plan found
+this way was built from another document object, so the walk hands graphql-core only the current document's
+nodes: `info.field_nodes`, error `nodes` and locations are the ones of the document being executed.
 
-Documents without locations (`parse(..., no_location=True)`, an AST built in code) are keyed by node identity,
-as before, and gain nothing. An AST **edited after parsing while its nodes keep their `loc`** (for example a
-`graphql.visit` transform that adds, removes or replaces selections) is not told apart from the original with
-the same text. Strip the locations (`no_location=True`, or copy the nodes with `loc=None`) for such documents.
-A plan whose fields are missing from the executed document raises a `RuntimeError` instead of exposing the
-old document's nodes.
+Documents that differ are never mixed up. A `concat_ast` of the same operation text with other fragment
+documents, or an AST **edited after parsing while its nodes keep their `loc`** (for example a `graphql.visit`
+transform that adds, removes or replaces selections, or changes a literal), fails the check: it is executed
+from its own nodes, and neither reuses the entry of the original nor replaces it. The cost is that such a
+document is not reused across requests through the text keys (the same document object still is). Documents
+without locations (`parse(..., no_location=True)`, an AST built in code) are keyed by node identity, as
+before, and gain nothing.
+
+## Known limitation: a resolver swapped during a completion
+
+The checks above run the first time the walk reaches a called field in the completion of a root field. A
+resolver (or the arguments of a field) replaced **by another resolver while that completion is running** is
+seen from the next completion, not from the next item of the list being walked. Checking on every call would
+cost about 2.7 % on introspection, for a schema mutation that the contract already forbids.
 
 ## Compatibility
 
