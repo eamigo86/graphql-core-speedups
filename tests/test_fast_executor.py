@@ -2510,3 +2510,53 @@ def test_async_is_type_of_in_a_list_with_mixed_answers() -> None:
     )
     assert result.data == {"boxes": [{"label": "a"}, None, {"label": "b"}]}
     assert result.errors is not None and result.errors[0].path == ["boxes", 1]
+
+
+def _growing_list_run(executor_class: type[IncrementalExecutor]) -> tuple[Any, list[int]]:
+    """Run a list whose delegated resolver appends items while the list is completed.
+
+    Args:
+        executor_class: The executor to run with.
+
+    Returns:
+        The formatted result and the order in which the resolver saw the items.
+    """
+    schema = graphql.build_schema(
+        "type Query { ps: [P] } type P { a: String, tag(n: Int): String }"
+    )
+    seen: list[int] = []
+    items: list[types.SimpleNamespace] = []
+
+    def tag(source: types.SimpleNamespace, _info: Any, n: int) -> str:
+        """Record the item and, on the first one, append two more to the list being completed.
+
+        Args:
+            source: The list item.
+            _info: Unused resolve info.
+            n: Unused argument (it makes the field delegated).
+
+        Returns:
+            A constant.
+        """
+        seen.append(source.i)
+        if source.i == 0:
+            items.extend(types.SimpleNamespace(a=f"new{k}", i=10 + k) for k in range(2))
+        return "t"
+
+    schema.type_map["P"].fields["tag"].resolve = tag  # type: ignore[attr-defined]
+    items.extend(types.SimpleNamespace(a=f"a{k}", i=k) for k in range(2))
+    result = graphql.execute_sync(
+        schema,
+        graphql.parse("{ ps { a tag(n: 1) } }"),
+        {"ps": items},
+        executor_class=executor_class,
+    )
+    return result.formatted, seen
+
+
+def test_items_appended_during_completion_are_completed_like_graphql_core() -> None:
+    """A list grown by a delegated resolver mid-completion yields the same items as graphql-core.
+
+    graphql-core iterates with ``iter(list)``, which re-reads the length on every step.
+    """
+    assert _growing_list_run(FastExecutor) == _growing_list_run(IncrementalExecutor)

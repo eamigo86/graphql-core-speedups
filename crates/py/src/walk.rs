@@ -332,7 +332,16 @@ impl<'a, 'py> Walk<'a, 'py> {
         let out = PyList::empty(py);
         let mut slots = Vec::new();
         if let Ok(list) = value.cast_exact::<PyList>() {
-            self.items(inner, list.iter(), value, &out, &mut slots)?;
+            // Python's list iterator re-reads the length on every step, so items appended while
+            // the list is completed (by a delegated resolver, say) are completed too.
+            let list = list.clone();
+            let mut index = 0;
+            let live = std::iter::from_fn(move || {
+                let item = (index < list.len()).then(|| list.get_item(index).ok()).flatten();
+                index += 1;
+                item
+            });
+            self.items(inner, live, value, &out, &mut slots)?;
         } else if let Ok(tuple) = value.cast_exact::<PyTuple>() {
             self.items(inner, tuple.iter(), value, &out, &mut slots)?;
         } else {
