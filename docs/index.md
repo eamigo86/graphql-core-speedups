@@ -29,10 +29,12 @@ resolver hands control back to Python.
 | The large query with a custom resolver on `Person.name` and `Pet.name` | about 1.5× |
 | Operations that cannot use the native path (introspection: every field has a resolver) | no faster, at most 1.5 % slower |
 
-!!! warning "One machine"
-    The ranges span the v0.1 runs, each interleaved with plain graphql-core in the same process. All of
-    them ran on one Apple M3 Max with CPython 3.12.11. Linux x86-64 and other CPython versions have not
-    been measured yet. See [Benchmarks](benchmarks.md).
+!!! warning "Where these numbers come from"
+    The ranges span the v0.1 runs on one Apple M3 Max with CPython 3.12.11, each interleaved with plain
+    graphql-core in the same process. On Linux x86-64 (three GitHub-hosted runners, CPython 3.12.16) the
+    same cases gave 14.7–18.0× (large), 4.3–4.6× (small) and about 1.5× (mixed); shared runners are too
+    noisy to judge the fallback overhead. Other CPython versions have not been measured. See
+    [v0.1 results](v0.1/results.md#linux-x86-64-github-hosted-runners).
 
 ## Where next
 

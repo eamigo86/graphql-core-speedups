@@ -3166,3 +3166,27 @@ def test_unusual_resolvers_keep_working() -> None:
     )
     result = run(schema, "{ item { tag need(n: 1) many } }", ROOT_ITEMS)
     assert result.data == {"item": {"tag": "tag", "need": "NEED", "many": "p"}}
+
+
+def test_per_request_executor_classes_are_not_kept_alive() -> None:
+    """Executor classes created per request (django-graphex's cost checker) can be collected.
+
+    The override and fallback caches are tied to each class's own lifetime, so a class built
+    for one request is freed with it instead of growing a module-level cache forever.
+    """
+    import gc
+    import weakref
+
+    schema = graphql.build_schema("type Query { a: String }")
+    native = graphql.parse("{ a }")
+    fallback = graphql.parse("{ __typename }")
+    refs = []
+    for _ in range(50):
+        per_request = type("CostCheckedExecutor", (FastExecutor,), {})
+        for document in (native, fallback):
+            result = graphql.execute_sync(schema, document, {"a": "x"}, executor_class=per_request)
+            assert result.errors is None
+        refs.append(weakref.ref(per_request))
+        del per_request
+    gc.collect()
+    assert [ref for ref in refs if ref() is not None] == []
