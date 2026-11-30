@@ -43,6 +43,6 @@ A subclass keeps the native path unless it overrides a method the native path sk
 `complete_iterable_value`, `collect_and_execute_subfields`, `execute_collected_subfields`,
 `collect_subfields`): then it gets none, so that the override sees every call. A subclass that overrides
 `complete_object_value` or `complete_list_value` keeps `FastExecutor`'s hook and is never swapped to the
-fallback class; see [Frameworks](../usage/frameworks.md#any-other-framework-executor). If a base class
+fallback class; see [Any other executor](../integrations/index.md#any-other-framework-executor). If a base class
 behind `FastExecutor` in the MRO (a mixin) overrides one of those two methods, the class gets no native
 path, so the native path never bypasses that override.
