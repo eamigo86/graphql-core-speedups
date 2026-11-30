@@ -1,0 +1,52 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "graphql-core-speedups"
+description = "Optional Rust accelerator for graphql-core execution."
+readme = "README.md"
+requires-python = ">=3.12"
+dynamic = ["version"]
+# Exact pin: the accelerator hooks graphql-core internals; see docs/v0.1/results.md.
+dependencies = ["graphql-core==3.3.2"]
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.170.24",
+    "mypy",
+    "pytest",
+    "ruff",
+]
+
+[tool.maturin]
+manifest-path = "crates/py/Cargo.toml"
+module-name = "graphql_core_speedups._native"
+python-source = "python"
+profile = "release"
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "crates/**/Cargo.toml" },
+    { file = "crates/**/*.rs" },
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "D", "SIM", "RUF"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["python", "bench", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,25 @@
+django-graphex 4.4.0 on graphql-core 3.3.2
+AutoField: BookType.id: ID!, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+CharField: BookType.title: String, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+TextField: BookType.body: String, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+IntegerField: BookType.pages: Int, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+BooleanField: BookType.inPrint: Boolean, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+FloatField: BookType.rating: Float, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+DecimalField: BookType.price: Decimal, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+DateField: BookType.pubDate: CustomDate, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+DateTimeField: BookType.created: CustomDateTime, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+CharField: BookType.kind: probeappBookKindEnum, resolve = _compile_choices_enum_field.<locals>._default_resolver (native-eligible: False)
+JSONField: BookType.meta: JSON, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+ForeignKey: BookType.author: AuthorType, resolve = _to_graphql_field.<locals>._default_resolver (native-eligible: False)
+ManyToManyField: BookType.tags: TagListType, resolve = partial(DjangoNestedListObjectField.list_resolver) (native-eligible: False)
+entry point: GraphQLView.as_view(executor_class=...), POST via RequestFactory, books query over all kinds
+executors built with FastExecutor: 1
+  is_awaitable is the sync sentinel: False
+  middleware manager: 0 middleware(s)
+  field_resolver is default: True
+  abort_signal is None: True
+  document static: True
+  class keeps skipped methods: True
+  _fast: False; class after init: _FallbackExecutor
+execute_field calls: 21 without, 21 with FastExecutor; identical results: True
+native path: no - blocked by: is_awaitable is the sync sentinel

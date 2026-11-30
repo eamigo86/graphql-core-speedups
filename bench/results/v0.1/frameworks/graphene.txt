@@ -1,0 +1,4 @@
+graphene 3.4.3 on graphql-core 3.2.14
+graphene requires: ['graphql-core<3.3,>=3.1']
+plain field: Person.name.resolve = partial(dict_or_attr_resolver) (native-eligible: False)
+native path: no - graphene pins graphql-core<3.3, which has no FastExecutor hook
