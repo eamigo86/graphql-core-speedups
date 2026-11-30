@@ -47,12 +47,12 @@ Per-row IQRs and the control arm are in the recorded files listed under [How it 
 - **Strawberry gains nothing as shipped** (0.979–1.014×, native: no). With the markers applied by the harness
   it reaches 16.963× (sync) and 16.927× (async) on large. Strawberry does not set those markers today.
 - **django-graphex gains about 1.67× on a model schema with markers and `middleware=[]`** (large 1.667×,
-  `execute_field` 2002 → 1), because the ORM and view work remain. Its own playground benchmark shows 1.10×
-  large with `middleware=[]` (29.774 ms → 27.031 ms) and 1.01× small (**measured on the earlier commit
-  `d62696c`; its re-run on the final code is pending**). With django-graphex 4.4.0 from PyPI
+  `execute_field` 2002 → 1), because the ORM and view work remain. Its own playground benchmark shows 1.11×
+  large with `middleware=[]` (29.543 ms → 26.627 ms, `execute_field` 1143 → 1) and 1.03× small. With
+  django-graphex 4.4.0 from PyPI
   there is no gain (0.995× large).
-- **As shipped, with 3 middleware entries, there is no native path at all:** middleware disables it (playground, also measured on `d62696c`:
-  `failing conditions: ['no middleware']`, large 0.98×, small 1.01×, `execute_field` 1143 → 1143).
+- **As shipped, with 3 middleware entries, there is no native path at all:** middleware disables it (playground:
+  `failing conditions: ['no middleware']`, large 1.02×, small 0.99×, `execute_field` 1143 → 1143).
 
 ## Library cases
 
@@ -95,7 +95,7 @@ Per-row IQRs and the control arm are in the recorded files listed under [How it 
   (17 fields), `mixed` has a custom resolver on `Person.name` and `Pet.name`.
 - **Machine and versions:** Apple M3 Max (16 cpus), Darwin 27.2.0, CPython 3.12.11 (the playground:
   CPython 3.14.0, Django 6.0.8), graphql-core 3.3.2, graphql-core-speedups 0.3.0 (commit `a08549b`, working
-  tree, native extension loaded; the playground: `d62696c`), ariadne 1.1.1, strawberry-graphql 0.341.3, django-graphex 4.4.0, Django 6.1.3,
+  tree, native extension loaded; the playground: `01bd727`, the same library code, with django-graphex `e458452`), ariadne 1.1.1, strawberry-graphql 0.341.3, django-graphex 4.4.0, Django 6.1.3,
   FastAPI 0.165.0 (Starlette 1.10.0, httpx 0.29.0, pydantic 2.14.4), Litestar 2.25.0. Run on 2026-11-30, 10:04–10:25 UTC.
 - **Files:** `bench/results/v0.3/compare-3.3.2.{json,txt}`, `bench/results/v0.3/frameworks-perf/*.{json,txt}`
   and `django-graphex-playground.txt`.
@@ -123,7 +123,7 @@ git -C /Users/eamigo/Documents/Work/django-graphex worktree add --detach \
 cd /Users/eamigo/Documents/Work/django-graphex-worktrees/perf
 SPEEDUPS=/Users/eamigo/Documents/Work/graphql-core-speedups
 uv run --frozen --with $SPEEDUPS python examples/playground/manage.py makemigrations blog
-BENCH_SPEEDUPS_SOURCE="feat/native-resolvers d62696c (working tree)" BENCH_SPEEDUPS_LABEL=native-resolvers \
+BENCH_SPEEDUPS_SOURCE="feat/native-resolvers 01bd727 (working tree)" BENCH_SPEEDUPS_LABEL=native-resolvers \
     uv run --frozen --with $SPEEDUPS python benchmarks/fastexecutor_playground.py \
     > $SPEEDUPS/bench/results/v0.3/frameworks-perf/django-graphex-playground.txt 2>&1
 git -C /Users/eamigo/Documents/Work/django-graphex worktree remove --force \
@@ -143,8 +143,7 @@ git -C /Users/eamigo/Documents/Work/django-graphex worktree remove --force \
 - **The django-graphex markers are unreleased.** They live in django-graphex PR #271 (branch
   `feat/speedups-markers`, commit `f70e895`), not in 4.4.0.
 - **Graphene** is not compatible and was not timed.
-- **The playground figures are from an earlier commit.** `django-graphex-playground.txt` was recorded on
-  `d62696c`, before the final measurement; its re-run is pending (the playground script's diagnosis used a
-  private function that moved). Every other figure on this page is from `a08549b`.
+- **The playground ran on `01bd727`,** which has the same library code as `a08549b` plus documentation, with
+  django-graphex at `e458452` (its benchmark's diagnosis made tolerant of speedups internals).
 - The playground uses 11 recorded rounds with the garbage collector enabled, not the 21 rounds and
   `gc.freeze()` of the harness.

@@ -173,7 +173,7 @@ the whole model schema is native, `execute_field` 2002 → 1:
 | Mixed | 8.449 ms | 5.044 ms | 1.675× |
 
 The gain is small compared with the library's because the ORM and the view dominate. django-graphex's own
-playground benchmark (CPython 3.14.0, Django 6.0.8, GC enabled, 11 recorded rounds; **measured on the earlier commit `d62696c`, re-run pending**) gives 1.10× on its large
-query with `middleware=[]` (29.774 ms → 27.031 ms; `execute_field` 1143 → 1) and 1.01× on its small one.
+playground benchmark (CPython 3.14.0, GC enabled, 11 recorded rounds; django-graphex `e458452`) gives 1.11× on its large
+query with `middleware=[]` (29.543 ms → 26.627 ms; `execute_field` 1143 → 1) and 1.03× on its small one.
 **With django-graphex's default 3 middleware entries there is no native path at all**: middleware disables it
-(`failing conditions: ['no middleware']`), large 0.98× and small 1.01×, `execute_field` 1143 → 1143.
+(`failing conditions: ['no middleware']`), large 1.02× and small 0.99×, `execute_field` 1143 → 1143.

@@ -5,9 +5,9 @@ CPU: Apple M3 Max
 Python: 3.14.0
 Django: 6.0.8
 graphql-core: 3.3.2
-graphql-core-speedups: 0.3.0 (source: feat/native-resolvers d62696c (working tree))
+graphql-core-speedups: 0.3.0 (source: feat/native-resolvers 01bd727 (working tree))
 graphql-core-speedups native extension loaded: True
-django-graphex: 4.4.0 (git b2da6d0)
+django-graphex: 4.4.0 (git e458452)
 timing: GC enabled, 1 warm-up + 11 recorded interleaved rounds, medians
 
 query (small: one post by id):
@@ -50,9 +50,9 @@ native diagnosis:
     PostType.title: _to_graphql_field.<locals>._default_resolver [marked read: dict_or_getattr_none 'title']
     PostType.status: _compile_choices_enum_field.<locals>._default_resolver [marked read: dict_or_getattr_none 'status']
     selected fields readable natively (default resolver or marked read, no arguments): 3 of 4
-       plain: median 0.424 ms/request  min 0.404  max 0.455
-FastExecutor: median 0.420 ms/request  min 0.406  max 0.473
-ratio (plain median / FastExecutor median): 1.01x
+       plain: median 0.428 ms/request  min 0.407  max 0.452
+FastExecutor: median 0.431 ms/request  min 0.404  max 0.457
+ratio (plain median / FastExecutor median): 0.99x
 
 == large: published posts (limit 100) with author, tags and comments | as shipped (DJANGO_GRAPHEX MIDDLEWARE) ==
 response size: 23198 bytes; identical results: True (byte-identical), JSON-equal: True, status 200, no errors
@@ -89,9 +89,9 @@ native diagnosis:
     CursorPageInfo.hasNextPage: graphql-core default
     CursorPageInfo.endCursor: graphql-core default
     selected fields readable natively (default resolver or marked read, no arguments): 9 of 20
-       plain: median 42.735 ms/request  min 40.787  max 46.714
-FastExecutor: median 43.512 ms/request  min 42.553  max 45.291
-ratio (plain median / FastExecutor median): 0.98x
+       plain: median 43.750 ms/request  min 42.189  max 46.867
+FastExecutor: median 43.091 ms/request  min 40.952  max 45.378
+ratio (plain median / FastExecutor median): 1.02x
 
 == small: one post by id | middleware=[] on both views ==
 response size: 75 bytes; identical results: True (byte-identical), JSON-equal: True, status 200, no errors
@@ -111,9 +111,9 @@ native diagnosis:
     PostType.title: _to_graphql_field.<locals>._default_resolver [marked read: dict_or_getattr_none 'title']
     PostType.status: _compile_choices_enum_field.<locals>._default_resolver [marked read: dict_or_getattr_none 'status']
     selected fields readable natively (default resolver or marked read, no arguments): 3 of 4
-       plain: median 0.390 ms/request  min 0.375  max 0.417
-FastExecutor: median 0.385 ms/request  min 0.370  max 0.398
-ratio (plain median / FastExecutor median): 1.01x
+       plain: median 0.398 ms/request  min 0.375  max 0.419
+FastExecutor: median 0.387 ms/request  min 0.370  max 0.406
+ratio (plain median / FastExecutor median): 1.03x
 
 == large: published posts (limit 100) with author, tags and comments | middleware=[] on both views ==
 response size: 23198 bytes; identical results: True (byte-identical), JSON-equal: True, status 200, no errors
@@ -150,12 +150,12 @@ native diagnosis:
     CursorPageInfo.hasNextPage: graphql-core default
     CursorPageInfo.endCursor: graphql-core default
     selected fields readable natively (default resolver or marked read, no arguments): 9 of 20
-       plain: median 29.774 ms/request  min 28.442  max 30.814
-FastExecutor: median 27.031 ms/request  min 25.568  max 32.125
-ratio (plain median / FastExecutor median): 1.10x
+       plain: median 29.543 ms/request  min 28.011  max 30.316
+FastExecutor: median 26.627 ms/request  min 25.492  max 29.316
+ratio (plain median / FastExecutor median): 1.11x
 
 summary:
-  small: one post by id | as shipped (DJANGO_GRAPHEX MIDDLEWARE): plain 0.424 ms, FastExecutor 0.420 ms, 1.01x, execute_field 4 -> 4
-  large: published posts (limit 100) with author, tags and comments | as shipped (DJANGO_GRAPHEX MIDDLEWARE): plain 42.735 ms, FastExecutor 43.512 ms, 0.98x, execute_field 1143 -> 1143
-  small: one post by id | middleware=[] on both views: plain 0.390 ms, FastExecutor 0.385 ms, 1.01x, execute_field 4 -> 1
-  large: published posts (limit 100) with author, tags and comments | middleware=[] on both views: plain 29.774 ms, FastExecutor 27.031 ms, 1.10x, execute_field 1143 -> 1
+  small: one post by id | as shipped (DJANGO_GRAPHEX MIDDLEWARE): plain 0.428 ms, FastExecutor 0.431 ms, 0.99x, execute_field 4 -> 4
+  large: published posts (limit 100) with author, tags and comments | as shipped (DJANGO_GRAPHEX MIDDLEWARE): plain 43.750 ms, FastExecutor 43.091 ms, 1.02x, execute_field 1143 -> 1143
+  small: one post by id | middleware=[] on both views: plain 0.398 ms, FastExecutor 0.387 ms, 1.03x, execute_field 4 -> 1
+  large: published posts (limit 100) with author, tags and comments | middleware=[] on both views: plain 29.543 ms, FastExecutor 26.627 ms, 1.11x, execute_field 1143 -> 1

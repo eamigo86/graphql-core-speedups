@@ -132,8 +132,8 @@ before the cost of its own override.
   unmarked), in 0.1.0, 0.2.0 or 0.3.0: 0.979–1.014× in the 0.3.0 measurement. Combined as above, it is no
   slower than Strawberry alone (0.1.0 gate: 1.01×, 1,000 people with 3 friends each).
 - **django-graphex** 4.4.0 does not reach the native path: it has no markers yet (0.995× large). With the
-  markers of the unreleased django-graphex PR #271 and `middleware=[]`: 1.667× on a model schema, 1.10× on its
-  playground (measured on an earlier commit, `d62696c`); ORM and view work dominate. With its default 3 middleware entries there is no native path.
+  markers of the unreleased django-graphex PR #271 and `middleware=[]`: 1.667× on a model schema, 1.11× on its
+  playground (large); ORM and view work dominate. With its default 3 middleware entries there is no native path.
 - **graphene** does not support graphql-core 3.3.
 
 Details: [Integrations](docs/integrations/index.md), [0.3.0 results](docs/v0.3/results.md) and
