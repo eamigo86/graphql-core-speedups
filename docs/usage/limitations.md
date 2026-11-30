@@ -75,4 +75,6 @@ old document's nodes.
 - graphene is not supported: it requires graphql-core `<3.3`.
 - A subclass overriding `complete_object_value` or `complete_list_value` keeps the hook and pays for it on
   operations that cannot use the native path.
-- Known difference: exception `__context__` chaining; see [Correctness](correctness.md).
+- Known differences, see [Correctness](correctness.md): exception `__context__` chaining, `build_resolve_info`
+  not called for native fields without a custom resolver, and `get_argument_values` patched on
+  `graphql.execution.executor`.

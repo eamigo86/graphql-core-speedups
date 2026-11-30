@@ -40,6 +40,9 @@ Set in `Cargo.toml`.
   are those the cached arguments were built from; on any difference the field goes to `execute_field`.
   Fields read natively without a call keep the documented snapshot rule (do not mutate an executed schema),
   at zero cost.
+- **Documented known differences.** `build_resolve_info` overrides are not called for native fields without a
+  custom resolver, and a patch of `graphql.execution.executor.get_argument_values` is not seen; see
+  [Correctness](usage/correctness.md).
 - A private class attribute `FastExecutor._native_resolvers` (False reproduces 0.2.0's delegation) exists for
   same-process benchmarks; it is not API.
 
