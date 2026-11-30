@@ -1,0 +1,42 @@
+# Test against graphql-core's main branch every week, to learn about breaking internals before
+# a release ships them. Informational: it never runs on pull requests and gates nothing.
+#
+# The tested-version guard would send an unreleased version down the plain fallback, so the
+# override is set: this job must exercise the native path.
+name: Compat (graphql-core main)
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UV_LOCKED: "1"
+  HYPOTHESIS_PROFILE: ci
+  GRAPHQL_CORE_SPEEDUPS_ALLOW_UNTESTED: "1"
+  GRAPHQL_CORE_SPEC: graphql-core @ git+https://github.com/graphql-python/graphql-core@main
+  GRAPHQL_CORE_REF: main
+
+jobs:
+  main:
+    name: graphql-core main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - name: Show the graphql-core version under test
+        run: uv run --with "$GRAPHQL_CORE_SPEC" python -c "import graphql; print(graphql.__version__, graphql.__file__)"
+      # HYPOTHESIS_PROFILE=ci (workflow env) also runs the differential test at its CI size.
+      - run: uv run --with "$GRAPHQL_CORE_SPEC" pytest -q
+      - run: sh tests/upstream/run.sh

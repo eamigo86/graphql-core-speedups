@@ -64,9 +64,39 @@ jobs:
       - run: uv sync
       - run: uv run pytest -q
 
-  upstream:
-    name: graphql-core tests/execution with FastExecutor
+  compat:
+    name: Unit and Hypothesis tests (graphql-core ${{ matrix.core }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every release in the supported range; keep in step with TESTED_GRAPHQL_CORE in
+        # python/graphql_core_speedups/executor.py (see docs/releasing.md).
+        core: ["3.3.1", "3.3.2"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      # uv overlays the release on the locked environment, so the lock stays untouched.
+      - name: Show the graphql-core version under test
+        run: uv run --with graphql-core==${{ matrix.core }} python -c "import graphql; print(graphql.__version__)"
+      # HYPOTHESIS_PROFILE=ci (workflow env) also runs the differential test at its CI size.
+      - run: uv run --with graphql-core==${{ matrix.core }} pytest -q
+
+  upstream:
+    name: graphql-core ${{ matrix.core }} tests/execution with FastExecutor
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ["3.3.1", "3.3.2"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,6 +109,8 @@ jobs:
           python-version: "3.12"
       - run: uv sync
       - run: sh tests/upstream/run.sh
+        env:
+          GRAPHQL_CORE_VERSION: ${{ matrix.core }}
 
   docs:
     name: Build the documentation
