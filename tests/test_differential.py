@@ -31,7 +31,7 @@ import inspect
 import json
 import os
 from collections.abc import Generator, Iterator, Mapping
-from dataclasses import make_dataclass
+from dataclasses import make_dataclass, replace
 from decimal import Decimal
 from functools import cache, lru_cache, partial
 from types import SimpleNamespace
@@ -39,17 +39,23 @@ from typing import Any
 
 import pytest
 from graphql import (
+    REMOVE,
     DocumentNode,
+    FieldNode,
     GraphQLArgument,
     GraphQLInt,
     GraphQLResolveInfo,
     GraphQLSchema,
     GraphQLString,
+    NameNode,
+    SelectionSetNode,
+    Visitor,
     build_schema,
     default_field_resolver,
     execute,
     execute_sync,
     parse,
+    visit,
 )
 from graphql.pyutils import is_awaitable
 from graphql_core_speedups import FastExecutor
@@ -129,6 +135,51 @@ def fresh_document(doc_index: int, propagate: bool) -> DocumentNode:
         A new document with the text of ``DOCS[doc_index]`` (or its no-propagation twin).
     """
     return parse((QUERIES if propagate else NO_PROPAGATION_QUERIES)[doc_index])
+
+
+class _Edit(Visitor):
+    """Edit the first selection of a parsed document, keeping the ``loc`` of every node."""
+
+    def __init__(self, kind: int) -> None:
+        """Choose the edit.
+
+        Args:
+            kind: 0 adds a ``__typename`` field, 1 renames the first field, 2 removes it.
+        """
+        super().__init__()
+        self.kind, self.done = kind, False
+
+    def enter_selection_set(self, node: SelectionSetNode, *args: Any) -> Any:
+        """Append ``__typename`` to the first selection set."""
+        if self.kind or self.done:
+            return None
+        self.done = True
+        extra = FieldNode(name=NameNode(value="__typename"))
+        return replace(node, selections=(*node.selections, extra))
+
+    def enter_field(self, node: FieldNode, *args: Any) -> Any:
+        """Rename or remove the first field."""
+        if self.kind == 0 or self.done:
+            return None
+        self.done = True
+        if self.kind == 2:
+            return REMOVE
+        return replace(node, name=NameNode(value="__typename"), arguments=())
+
+
+def edited_document(doc_index: int, propagate: bool) -> DocumentNode:
+    """Parse a query text and edit the AST while keeping its locations.
+
+    The plans of the unedited text must not be reused for it, and it must not replace them.
+
+    Args:
+        doc_index: Index of the query in ``QUERIES``.
+        propagate: Whether to take the text with error propagation enabled.
+
+    Returns:
+        The edited document: a field added, renamed or removed, by ``doc_index``.
+    """
+    return visit(fresh_document(doc_index, propagate), _Edit(doc_index % 3))  # type: ignore[no-any-return]
 
 
 def sdl_for(flags: tuple[bool, ...], custom: bool = False) -> str:
@@ -873,6 +924,11 @@ def test_fast_matches_plain(
     fast, fast_log = _run(schema, document, root, fast=True)
     after = native_probe.snapshot()
     again, again_log = _run(schema, fresh_document(doc_index, propagate), root, fast=True)
+    # An edited AST of the same text (locations kept) runs as written, and leaves the plans alone.
+    edited = edited_document(doc_index, propagate)
+    edited_plain, edited_plain_log = _run(schema, edited, root, fast=False)
+    edited_fast, edited_fast_log = _run(schema, edited, root, fast=True)
+    after_edit, after_edit_log = _run(schema, fresh_document(doc_index, propagate), root, fast=True)
     done = after["native_completions"] - before["native_completions"]
     aborted = after["aborts"] - before["aborts"]
     event("fallback-only" if not done else "native-partial" if aborted else "native-complete")
@@ -898,6 +954,8 @@ def test_fast_matches_plain(
         event("native-no-propagation" + ("-with-errors" if "errors" in fast else ""))
     assert fast == plain
     assert json.dumps(fast) == json.dumps(plain)
+    assert (edited_fast, edited_fast_log) == (edited_plain, edited_plain_log)
+    assert (after_edit, after_edit_log) == (again, again_log)
     assert fast_log == plain_log
     # The same text parsed again shares the plans and must give the same everything.
     assert again == plain
@@ -1039,6 +1097,12 @@ def test_fast_matches_plain_async(
     after = native_probe.snapshot()
     fresh = fresh_document(doc_index, propagate)
     again, again_log = asyncio.run(_run_async(schema, fresh, root, True, hook))
+    edited = edited_document(doc_index, propagate)
+    edited_plain, _ = asyncio.run(_run_async(schema, edited, root, False, hook))
+    edited_fast, _ = asyncio.run(_run_async(schema, edited, root, True, hook))
+    after_edit, _ = asyncio.run(
+        _run_async(schema, fresh_document(doc_index, propagate), root, True, hook)
+    )
     done = after["native_completions"] - before["native_completions"]
     event("fallback-only" if not done else "native")
     if done and resolvers and mode != "sync":
@@ -1061,3 +1125,5 @@ def test_fast_matches_plain_async(
     assert again == plain
     assert json.dumps(again) == json.dumps(plain)
     assert again_log == plain_log
+    assert edited_fast == edited_plain
+    assert after_edit == plain

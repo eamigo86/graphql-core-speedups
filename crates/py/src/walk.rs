@@ -569,8 +569,10 @@ impl<'a, 'py> Walk<'a, 'py> {
     ///
     /// `execute_field` reads `field_def.resolve` and `field_def.args` on every call, so the plan
     /// may not outlive a change to them: the resolver must still be the very object the plan
-    /// calls and, when the arguments were cached, `field_def.args` must be the same map holding
-    /// the same argument objects with the same `default_value` and `default` objects. Fields read natively
+    /// calls. A field built without arguments must still declare none (the node passes none: the
+    /// document is the one the plan was built from). When the arguments were cached,
+    /// `field_def.args` must be the same map with the same keys holding the same argument objects
+    /// with the same `default_value`, `default` and `out_name` objects. Fields read natively
     /// without a call are never checked: a schema must not be mutated once executed.
     fn stale(&self, field: &Field) -> PyResult<bool> {
         let Read::Call { resolver, args } = &field.read else {
@@ -584,10 +586,12 @@ impl<'a, 'py> Walk<'a, 'py> {
         {
             return Ok(true);
         }
-        let Args::Cached(cached) = args else {
-            return Ok(false);
-        };
         let live = field_def.getattr(intern!(py, "args"))?;
+        let cached = match args {
+            Args::None => return live.is_truthy(),
+            Args::Coerce => return Ok(false),
+            Args::Cached(cached) => cached,
+        };
         if !live.is(cached.args.bind(py)) {
             return Ok(true);
         }
@@ -597,12 +601,18 @@ impl<'a, 'py> Walk<'a, 'py> {
         if live.len() != cached.guards.len() {
             return Ok(true);
         }
-        for ((_, arg), (snapshot, value, default)) in live.iter().zip(&cached.guards) {
-            if !arg.is(snapshot.bind(py))
+        for ((key, arg), guard) in live.iter().zip(&cached.guards) {
+            if !arg.is(guard.arg.bind(py))
+                || !key.eq(guard.name.bind(py))?
                 || !arg
                     .getattr(intern!(py, "default_value"))?
-                    .is(value.bind(py))
-                || !arg.getattr(intern!(py, "default"))?.is(default.bind(py))
+                    .is(guard.value.bind(py))
+                || !arg
+                    .getattr(intern!(py, "default"))?
+                    .is(guard.default.bind(py))
+                || !arg
+                    .getattr(intern!(py, "out_name"))?
+                    .is(guard.out_name.bind(py))
             {
                 return Ok(true);
             }

@@ -78,9 +78,23 @@ pub(crate) struct Cached {
     pub(crate) cell: Py<PyList>,
     /// `field_def.args` as it was when the plan was built.
     pub(crate) args: Py<PyAny>,
-    /// Each argument of `args` with its `default_value` and `default`, as they were when the plan
-    /// was built.
-    pub(crate) guards: Vec<(Py<PyAny>, Py<PyAny>, Py<PyAny>)>,
+    /// Each argument of `args` with its `default_value`, `default`, key and `out_name`, as they
+    /// were when the plan was built.
+    pub(crate) guards: Vec<Guard>,
+}
+
+/// The snapshot of one argument of a cached field.
+pub(crate) struct Guard {
+    /// The argument object.
+    pub(crate) arg: Py<PyAny>,
+    /// Its `default_value`.
+    pub(crate) value: Py<PyAny>,
+    /// Its `default`.
+    pub(crate) default: Py<PyAny>,
+    /// Its key in `field_def.args`.
+    pub(crate) name: Py<PyAny>,
+    /// Its `out_name`.
+    pub(crate) out_name: Py<PyAny>,
 }
 
 /// One node of a plan: its nullability, GraphQL type at that level and kind (`None` and
@@ -130,8 +144,8 @@ impl Field {
     /// `None`, `(mode, attribute name)` with a mode of `"dict_or_getattr_none"` or
     /// `"getattr_strict"`, or `("call", resolver, args)` with `args` being `None` (no
     /// arguments), `True` (coerce on every call) or `(cell, field args, argument objects,
-    /// `default_value`s, `default`s)`: the cell of the cached arguments and the snapshot that
-    /// guards it.
+    /// `default_value`s, `default`s, keys, `out_name`s)`: the cell of the cached arguments and the
+    /// snapshot that guards it.
     fn parse(spec: &Bound<'_, PyAny>) -> PyResult<Field> {
         let f = spec.cast::<PyTuple>()?;
         let parent_type = f.get_item(4)?;
@@ -153,16 +167,23 @@ impl Field {
                             let objects = snapshot.get_item(2)?.cast_into::<PyTuple>()?;
                             let values = snapshot.get_item(3)?.cast_into::<PyTuple>()?;
                             let defaults = snapshot.get_item(4)?.cast_into::<PyTuple>()?;
+                            let names = snapshot.get_item(5)?.cast_into::<PyTuple>()?;
+                            let out_names = snapshot.get_item(6)?.cast_into::<PyTuple>()?;
+                            let guards = (0..objects.len())
+                                .map(|i| {
+                                    Ok(Guard {
+                                        arg: objects.get_item(i)?.unbind(),
+                                        value: values.get_item(i)?.unbind(),
+                                        default: defaults.get_item(i)?.unbind(),
+                                        name: names.get_item(i)?.unbind(),
+                                        out_name: out_names.get_item(i)?.unbind(),
+                                    })
+                                })
+                                .collect::<PyResult<Vec<_>>>()?;
                             Args::Cached(Cached {
                                 cell: snapshot.get_item(0)?.cast_into::<PyList>()?.unbind(),
                                 args: snapshot.get_item(1)?.unbind(),
-                                guards: objects
-                                    .iter()
-                                    .zip(values.iter().zip(defaults.iter()))
-                                    .map(|(arg, (value, default))| {
-                                        (arg.unbind(), value.unbind(), default.unbind())
-                                    })
-                                    .collect(),
+                                guards,
                             })
                         } else {
                             Args::Coerce

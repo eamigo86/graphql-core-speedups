@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import subprocess
 import sys
@@ -3591,3 +3592,229 @@ def test_unchanged_call_mode_fields_stay_native(monkeypatch: pytest.MonkeyPatch)
     query = '{ items { tag(prefix: "p") tag2: tag } }'
     _, executed = run_counting(schema, query, ROOT_ITEMS, monkeypatch)
     assert executed == 1
+
+
+# --- a plan is reused only for an equal AST (0.3.0 safety) ----------------------------------
+
+REUSE_SDL = """
+type Query { a: A z: String }
+type A { x: String y: String r(k: Int): String }
+"""
+REUSE_ROOT: dict[str, Any] = {"a": {"x": "X", "y": "Y"}, "z": "Z"}
+
+
+def reuse_schema() -> GraphQLSchema:
+    """Build the schema of the plan-reuse tests, with a resolver on ``A.r``.
+
+    Returns:
+        The schema.
+    """
+    schema = build_schema(REUSE_SDL)
+    a = schema.get_type("A")
+    assert isinstance(a, graphql.GraphQLObjectType)
+    a.fields["r"].resolve = lambda source, info, k=0: f"r{k}"
+    return schema
+
+
+def run_documents(
+    schema: GraphQLSchema,
+    documents: list[Callable[[], DocumentNode]],
+    root: object = None,
+) -> list[Any]:
+    """Execute each document plainly and with FastExecutor, in order; require equal results.
+
+    Args:
+        schema: The schema.
+        documents: Callables that make the documents, executed in this order.
+        root: The root value, ``REUSE_ROOT`` by default.
+
+    Returns:
+        The ``data`` of each fast result.
+    """
+    root = REUSE_ROOT if root is None else root
+    data = []
+    for make in documents:
+        document = make()
+        plain = graphql.execute_sync(schema, document, root)
+        fast = graphql.execute_sync(schema, document, root, executor_class=FastExecutor)
+        assert fast.formatted == plain.formatted
+        assert errors_of(fast) == errors_of(plain)
+        data.append(fast.data)
+    return data
+
+
+def concat_with(fragment: str) -> Callable[[], DocumentNode]:
+    """Make a ``concat_ast`` document of one operation text and the given fragment text.
+
+    Args:
+        fragment: The fragment definition text.
+
+    Returns:
+        A callable that builds a new document on each call.
+    """
+    return lambda: graphql.concat_ast([parse("{ a { ...F } }"), parse(fragment)])
+
+
+def test_concat_documents_with_other_fragments_do_not_share_plans() -> None:
+    """Same operation text, other fragment documents: each gets the plan of its own fragment."""
+    docs = [
+        concat_with("fragment F on A { x }"),
+        concat_with("fragment F on A { y }"),
+        concat_with("fragment F on A { r }"),
+        concat_with("fragment F on A { x }"),
+    ]
+    assert run_documents(reuse_schema(), docs) == [
+        {"a": {"x": "X"}},
+        {"a": {"y": "Y"}},
+        {"a": {"r": "r0"}},
+        {"a": {"x": "X"}},
+    ]
+
+
+@pytest.mark.parametrize(
+    "operation_first", [True, False], ids=["operation-first", "fragment-first"]
+)
+def test_concat_documents_bind_nodes_by_structure_not_by_offsets(operation_first: bool) -> None:
+    """Fields of different sources at equal offsets never get each other's nodes."""
+    seen: list[Any] = []
+    schema = build_schema("type Query { p: A r: String } type A { x: String }")
+    a = schema.get_type("A")
+    assert isinstance(a, graphql.GraphQLObjectType)
+
+    def record(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Record the first field node."""
+        seen.append(info.field_nodes[0])
+        return "x"
+
+    a.fields["x"].resolve = record
+    operation, fragment = "query Q{ p{...F}  r }", "fragment F on A { x }"
+    parts = (operation, fragment) if operation_first else (fragment, operation)
+    root = {"p": {}, "r": "R"}
+    for _ in range(3):
+        document = graphql.concat_ast([parse(p) for p in parts])
+        seen.clear()
+        result = graphql.execute_sync(schema, document, root, executor_class=FastExecutor)
+        assert result.data == {"p": {"x": "x"}, "r": "R"}
+        fragment_node = document.definitions[1 if operation_first else 0]
+        assert len(seen) == 1
+        assert seen[0] is fragment_node.selection_set.selections[0]  # type: ignore[attr-defined]
+
+
+class Edit(graphql.Visitor):
+    """Edit a parsed AST while keeping the ``loc`` of every node (as ``dataclasses.replace`` does).
+
+    Attributes:
+        kind: ``add`` a ``__typename`` field, ``rename`` ``x``, ``argument`` of ``r``, ``alias``
+            ``z`` or ``remove`` ``y``.
+    """
+
+    def __init__(self, kind: str) -> None:
+        """Remember what to edit.
+
+        Args:
+            kind: The kind of edit.
+        """
+        super().__init__()
+        self.kind = kind
+
+    def enter_selection_set(self, node: graphql.SelectionSetNode, *args: Any) -> Any:
+        """Add a field to the selection that holds ``x``."""
+        if self.kind == "add" and any(
+            isinstance(s, graphql.FieldNode) and s.name.value == "x" for s in node.selections
+        ):
+            extra = graphql.FieldNode(name=graphql.NameNode(value="__typename"))
+            return dataclasses.replace(node, selections=(*node.selections, extra))
+        return None
+
+    def enter_field(self, node: graphql.FieldNode, *args: Any) -> Any:
+        """Rename, alias or remove one field."""
+        name = node.name.value
+        if self.kind == "rename" and name == "x":
+            return dataclasses.replace(node, name=graphql.NameNode(value="__typename"))
+        if self.kind == "alias" and name == "z":
+            return dataclasses.replace(node, alias=graphql.NameNode(value="zz"))
+        if self.kind == "remove" and name == "y":
+            return graphql.REMOVE
+        return None
+
+    def enter_argument(self, node: graphql.ArgumentNode, *args: Any) -> Any:
+        """Change the literal of an argument."""
+        if self.kind == "argument":
+            value = graphql.IntValueNode(value="9", loc=node.value.loc)
+            return dataclasses.replace(node, value=value)
+        return None
+
+
+EDIT_QUERY = "{ a { x r(k: 1) y } z }"
+EDIT_KINDS = ["add", "rename", "argument", "alias", "remove"]
+
+
+@pytest.mark.parametrize("pristine_first", [True, False], ids=["pristine-first", "edited-first"])
+@pytest.mark.parametrize("kind", EDIT_KINDS)
+def test_an_edited_ast_neither_reuses_nor_poisons_a_plan(kind: str, pristine_first: bool) -> None:
+    """A document edited after parsing (``loc`` kept) runs as written, whichever runs first."""
+
+    def pristine() -> DocumentNode:
+        """Parse the query."""
+        return parse(EDIT_QUERY)
+
+    def edited() -> DocumentNode:
+        """Parse the query and edit it."""
+        return graphql.visit(parse(EDIT_QUERY), Edit(kind))  # type: ignore[no-any-return]
+
+    order = [pristine, edited, pristine] if pristine_first else [edited, pristine, edited]
+    data = run_documents(reuse_schema(), order)
+    assert data[0] != data[1]
+    assert data[2] == data[0]
+
+
+def test_an_edited_fragment_under_the_same_operation_node_is_not_reused() -> None:
+    """``visit`` keeps the operation node when only a fragment changes: its plans stay apart."""
+    text = "{ a { ...F } } fragment F on A { x r(k: 1) }"
+
+    class Swap(graphql.Visitor):
+        """Replace field ``x`` of the fragment by ``y``."""
+
+        def enter_field(self, node: graphql.FieldNode, *args: Any) -> Any:
+            """Rename ``x``."""
+            if node.name.value == "x":
+                return dataclasses.replace(node, name=graphql.NameNode(value="y"))
+            return None
+
+    pristine = parse(text)
+    edited = graphql.visit(pristine, Swap())
+    assert edited.definitions[0] is pristine.definitions[0]
+    data = run_documents(
+        reuse_schema(), [lambda: pristine, lambda: edited, lambda: pristine, lambda: edited]
+    )
+    assert data[0] == {"a": {"x": "X", "r": "r1"}}
+    assert data[1] == {"a": {"y": "Y", "r": "r1"}}
+    assert data[2:] == data[:2]
+
+
+def test_an_argument_added_to_a_field_that_had_none_is_seen() -> None:
+    """A called field without arguments reads ``field_def.args`` live, as execute_field does."""
+    schema = res_schema({"Item.id": lambda source, info, **args: len(args)})
+    item = schema.get_type("Item")
+    assert isinstance(item, graphql.GraphQLObjectType)
+    document = parse("{ item { id } }")
+    assert run(schema, document, ROOT_ITEMS).data == {"item": {"id": 0}}
+    item.fields["id"].args["k"] = graphql.GraphQLArgument(graphql.GraphQLInt, default_value=5)
+    assert run(schema, document, ROOT_ITEMS).data == {"item": {"id": 1}}
+
+
+@pytest.mark.parametrize("change", ["rename", "out_name"])
+def test_argument_key_and_out_name_changes_are_seen(change: str) -> None:
+    """Cached arguments are coerced again when a key or an ``out_name`` changes."""
+    schema = res_schema({"Item.tag": lambda source, info, **args: repr(sorted(args.items()))})
+    field = tag_field(schema)
+    document = parse("{ item { tag } }")
+    first = run(schema, document, ROOT_ITEMS).data
+    assert first == {"item": {"tag": "[('prefix', 'd')]"}}
+    if change == "rename":
+        field.args["pre"] = field.args.pop("prefix")
+        expected = "[('pre', 'd')]"
+    else:
+        field.args["prefix"].out_name = "zzz"
+        expected = "[('zzz', 'd')]"
+    assert run(schema, document, ROOT_ITEMS).data == {"item": {"tag": expected}}
