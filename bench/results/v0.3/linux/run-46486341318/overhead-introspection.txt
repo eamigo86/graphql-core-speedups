@@ -1,0 +1,9 @@
+complete_value calls per execution: 1,151,427
+complete_object_value + complete_list_value calls per execution: 230,268
+
+| executor | median | IQR % | vs plain | extra per complete_value call | extra per hooked call |
+|---|---|---|---|---|---|
+| plain | 1229.103 ms | 72.8 | 1.00x | 0 ns | 0 ns |
+| pass-through | 2555.103 ms | 35.2 | 2.08x | 1152 ns | 5759 ns |
+| fast | 1207.861 ms | 3.2 | 0.98x | -18 ns | -92 ns |
+| fast, hook forced | 1201.707 ms | 3.5 | 0.98x | -24 ns | -119 ns |
