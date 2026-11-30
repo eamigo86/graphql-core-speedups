@@ -1,9 +1,9 @@
 """Mixed case: the large response, with custom resolvers on ``Person.name`` and ``Pet.name``.
 
 Every ``Person`` and every ``Pet`` is a mixed object: FastExecutor reads its plain fields
-natively and hands only ``name`` to graphql-core's ``execute_field`` (before 0.2.0 the whole
-object was completed by graphql-core). The ``address``, ``job``, ``partner`` and ``school``
-objects under each person are fully native.
+natively and, since 0.3.0, calls the custom ``name`` resolver from the native walk (0.2.0 handed it
+to graphql-core's ``execute_field``, 0.1.x completed the whole object in graphql-core). The
+``address``, ``job``, ``partner`` and ``school`` objects under each person are fully native.
 
 The ``mixed-marked`` case is the same schema with the resolver marked as the attribute read it
 is (``getattr_strict``), so FastExecutor reads ``name`` natively too and nothing below the root

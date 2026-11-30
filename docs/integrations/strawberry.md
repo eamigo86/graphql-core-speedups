@@ -1,7 +1,7 @@
 # Strawberry
 
 Strawberry 0.341.3 runs on graphql-core 3.3.2. `FastExecutor` works with it and returns identical results,
-but Strawberry does not reach the native path, with the released 0.1.0 or with 0.2.0 (unreleased).
+but Strawberry does not reach the native path, with the released 0.1.0 or with 0.2.0 and 0.3.0 (unreleased).
 
 ## Install
 
@@ -69,6 +69,19 @@ accepts the sync sentinel, graphql-core's own hook and a [marked](../usage/marke
 and Strawberry's is unmarked, so the whole operation stays in graphql-core. Its objects would have no native
 field either: every field gets a resolver (`_get_basic_result`), which is unmarked, so each field would be
 delegated.
+
+**0.3.0 measurement (unreleased).** Timed with and without `FastExecutor`, Strawberry 0.341.3, interleaved,
+large = 5,000 persons ([0.3.0 results](../v0.3/results.md)):
+
+| Variant | Large | Small | Mixed | Native |
+|---------|------:|------:|------:|:------:|
+| (a) as shipped, `execute_sync` | 0.994× | 0.998× | 0.997× | no |
+| (a) as shipped, `execute` (async) | 0.998× | 1.014× | 0.979× | no |
+| (b) markers applied by the harness, `execute_sync`: **potential, not Strawberry's current behaviour** | 16.963× | 1.056× | 5.749× | yes |
+| (b) the same, `execute` (async) | 16.927× | 1.045× | 5.594× | yes |
+
+Strawberry gains nothing until it marks its resolvers and hook. Row (b) is a simulation: the harness set the
+markers; Strawberry does not.
 
 **The cost.** The combined class is no slower than Strawberry alone: 1.01× in the gate (1,000 people with 3
 friends each, `Schema.execute_sync`, interleaved; target 0.95× or better). When the native path is not

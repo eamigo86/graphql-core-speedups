@@ -1,5 +1,100 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+On the `feat/native-resolvers` branch, stacked on 0.2.0's `feat/framework-reach`; not tagged, not on PyPI.
+Set in `Cargo.toml`.
+
+- **Custom resolvers are called from the native walk.** A field with a callable resolver, with or without
+  arguments, is no longer handed to graphql-core's `execute_field`. The walk builds the info with the
+  executor's `build_resolve_info` (framework overrides keep working), coerces the arguments with graphql-core's
+  `get_argument_values`, calls `resolver(source, info, **args)` and completes the result natively: objects and
+  lists stay in the walk, an awaitable goes through the same pending path as any other awaitable, and an
+  exception goes to `handle_field_error` at the field. Call order, `info.path`, error paths and locations and
+  the one-read-per-value rule are graphql-core's; the differential test compares the resolver-call log,
+  arguments included, in sync and async modes.
+- **Arguments are coerced once per field node when that is safe**: no argument is a variable and every
+  declared argument is a specified scalar. Lists, input objects, enums and custom scalars are coerced on every
+  call, and a coercion error is never cached.
+- **Only abstract return types are still delegated.** A field of an interface or union type (and a resolver
+  that is not callable) goes to `execute_field`. An object whose selected fields are all delegated is still
+  completed by graphql-core.
+- **Operations made only of custom resolvers keep the hook.** Introspection, whose fields all have
+  resolvers, now runs in the native walk instead of falling back.
+- **Plans are reused across freshly parsed documents.** Web frameworks parse the query on every request, and
+  every cache was keyed by node identity, so a fresh document rebuilt its static walk, has-plan analysis and
+  plans: a fixed cost on every request that dominated small queries. The three
+  caches are now keyed by the source text and the nodes' offsets (`loc`) when the document has locations;
+  documents without (`no_location=True`, AST built in code) keep identity keys. A plan built from another
+  document object never exposes that document's nodes: the walk translates the field nodes it hands to
+  graphql-core (`build_resolve_info`, `execute_field`, `handle_field_error`, `complete_value`, the awaitable
+  helpers, `invalid_return_type_error`) to the executed document's, found by walking the two equal documents in lockstep,
+  so `info.field_nodes[0] is` the current document's node and error `nodes` and `locations` are the current
+  document's. Reusing one document object pays nothing for this. `bench/run.py` and `bench/compare.py` gain
+  `small-fresh` and `large-fresh`, which parse on every call. Every hit found by text is verified by AST
+  equality (operation and fragment definitions), so a `concat_ast` of other fragments or an AST edited after
+  parsing while keeping its `loc` is executed from its own nodes; see [Limitations](usage/limitations.md).
+  Measured on one machine (Apple M3 Max, CPython 3.12.11, graphql-core 3.3.2, under load from unrelated
+  processes), `bench.compare --repeat 21`, plain graphql-core against `FastExecutor`, interleaved, recorded in
+  `bench/results/v0.3/compare-3.3.2.json`:
+
+  | Case | Plain median | Fast median | Speed-up | Plain IQR % | Fast IQR % |
+  |------|-------------:|------------:|---------:|------------:|-----------:|
+  | small, document reused | 48.573 µs | 12.045 µs | 4.03× | 1.6 | 1.9 |
+  | small-fresh, parsed on every call | 126.033 µs | 92.371 µs | 1.36× | 1.3 | 2.4 |
+  | large, document reused | 154.639 ms | 10.517 ms | 14.70× | 2.4 | 5.8 |
+  | large-fresh, parsed on every call | 155.981 ms | 10.428 ms | 14.96× | 2.2 | 7.6 |
+  | introspection (fallback) | 1220.326 ms | 830.044 ms | 1.47× | 1.2 | 1.7 |
+  | mixed | 151.869 ms | 34.948 ms | 4.35× | 1.7 | 58.5 |
+  | mixed-marked | 152.849 ms | 8.262 ms | 18.50× | 3.3 | 2.9 |
+
+  `mixed` has a fast IQR of 58.5 % on this run and is not reliable. `small-fresh` is 1.36× (1.51× before the
+  AST-equality verification; see [Limitations](usage/limitations.md#plans-are-shared-by-documents-with-the-same-text)).
+- **Measured in every framework, with and without `FastExecutor`** (interleaved, control arm,
+  `bench/results/v0.3/frameworks-perf/`; see [0.3.0 results](v0.3/results.md)). Large responses gain
+  8.331–17.275× where the native path applies; small web queries 1.015–1.056×; Strawberry as shipped
+  0.979–1.014× (no native path); django-graphex 4.4.0 0.995× large (no native path), and 1.667× with the
+  unreleased markers PR; Graphene is not compatible. Middleware disables the native path.
+- **Fixed: a swapped resolver or a changed argument default is seen on called fields.** The plan snapshots
+  a custom resolver and the arguments coerced once, but 0.2.0's `execute_field` read both live. For a field
+  the walk calls, it now checks, once per field and root-field completion, that `field.resolve` is the
+  resolver of the plan and that `field.args`, its argument objects and their `default_value` and `default`
+  are those the cached arguments were built from; on any difference the field goes to `execute_field`.
+  Fields read natively without a call keep the documented snapshot rule (do not mutate an executed schema),
+  at zero cost.
+- **Documented known differences.** `build_resolve_info` overrides are not called for native fields without a
+  custom resolver, and a patch of `graphql.execution.executor.get_argument_values` is not seen; see
+  [Correctness](usage/correctness.md).
+- A private class attribute `FastExecutor._native_resolvers` (False reproduces 0.2.0's delegation) exists for
+  same-process benchmarks; it is not API.
+
+Measured on one machine (Apple M3 Max, CPython 3.12.11, graphql-core 3.3.2), the native-call executor against
+the 0.2.0 delegation (`FastExecutor` with `_native_resolvers = False`), interleaved in one process,
+`bench/native_resolvers_ab.py --repeat 21`, recorded in `bench/results/v0.3/native-resolvers-ab.txt`. The
+pairing's noise floor is the `control` column (the native-call executor against itself):
+
+| Case | Delegation / native call | Delegation IQR % | Native-call IQR % | Control |
+|------|-------------------------:|-----------------:|------------------:|--------:|
+| large | 1.020× | 3.6 | 2.4 | 0.996× |
+| small | 1.000× | 1.7 | 0.8 | 1.002× |
+| introspection (fallback case) | 1.638× | 1.4 | 1.0 | 1.001× |
+| mixed (resolvers on `Person.name`, `Pet.name`) | 1.359× | 1.3 | 4.4 | 1.009× |
+| mixed-marked | 0.993× | 3.6 | 2.3 | 1.012× |
+
+The first two prototype runs, recorded in `bench/results/v0.3/native-resolvers-ab-run1.txt` and `-run2.txt`,
+were not reliable: `mixed` had IQRs of 96 to 135 % in both, and `mixed-marked` (identical code in both arms)
+read 2.042× in run 1 (IQRs 61.1 and 970.4 %) and 0.431× in run 2, in opposite directions. Full GC passes
+landed in some samples and not in others, as in 0.2.0's `mixed` figures. They read `mixed` at 1.327× and
+1.344×. The script now freezes the case's data before measuring and times a control arm; the run above and
+`-run3.txt` (`mixed` 1.387×) have every IQR under 5 %.
+
+`bench.compare --repeat 21` against plain graphql-core (`bench/results/v0.3/compare-3.3.2.json`; its
+`mixed` and `mixed-marked` timings carry IQRs of 57.5 % and 73.3 % there, as in 0.2.0, so only large, small and
+fallback are used): large 15.54× (0.2.0: 15.27×), small 4.16× (0.2.0: 4.19×), fallback (introspection) 1.51×
+(0.2.0: 1.01×). graphql-core's own `tests/execution` suite with `FastExecutor` as the default executor:
+3.3.2 passes 738/738 and 3.3.1 688/688, no differences; native completions 140 and 139 (124 and 123 in
+0.2.0) (`bench/results/v0.3/upstream-summary-3.3.2.txt`, `upstream-3.3.1.txt`).
+
 ## 0.2.0 (unreleased)
 
 On the `feat/framework-reach` branch; not tagged, not on PyPI (0.1.0 is the only release). Set in `Cargo.toml`.

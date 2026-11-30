@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple, PyType};
 
 use crate::Plan;
-use crate::spec::{Fast, Field, Kind, Leaf, Node, Object, Read};
+use crate::spec::{Args, Cached, Fast, Field, Kind, Leaf, Node, Object, Read};
 
 type Obj<'py> = Bound<'py, PyAny>;
 
@@ -30,6 +30,8 @@ pub(crate) struct Glue {
     /// `(executor, awaitable, type, fdl, path, source)`: await an asynchronous `is_type_of`,
     /// then complete the object, like the async branch of `complete_object_value`.
     pub(crate) after_type_of: Py<PyAny>,
+    /// `(executor, field_def, fdl)`: coerce a field's arguments, like `execute_field` does.
+    pub(crate) coerce_args: Py<PyAny>,
 }
 
 /// What the walk learns about the source of an object, each fact computed on first use.
@@ -104,9 +106,15 @@ pub(crate) struct Walk<'a, 'py> {
     root_info: &'a Obj<'py>,
     root_path: &'a Obj<'py>,
     root_fdl: &'a Obj<'py>,
+    /// `Plan.complete`'s `translate`: set when the plan was built from another document.
+    translate: Option<&'a Obj<'py>>,
     segs: Vec<Seg<'a>>,
     /// `ResolveInfo` built so far for the `Field` segments, by stack index.
     infos: Vec<(usize, Obj<'py>)>,
+    /// Per called field (by `Field::slot`): 0 not checked yet, 1 current, 2 stale. See `stale`.
+    freshness: Vec<u8>,
+    /// How many called fields the plan has.
+    calls: usize,
     /// One-entry cache of the last `isinstance(source, Mapping)` answer, by exact type.
     mapping_cache: Option<(Py<PyType>, bool)>,
     /// The executor's bound `complete_leaf_value`, fetched on first use.
@@ -123,6 +131,7 @@ impl<'a, 'py> Walk<'a, 'py> {
         info: &'a Obj<'py>,
         path: &'a Obj<'py>,
         fdl: &'a Obj<'py>,
+        translate: Option<&'a Obj<'py>>,
     ) -> Self {
         Self {
             py: executor.py(),
@@ -134,8 +143,11 @@ impl<'a, 'py> Walk<'a, 'py> {
             root_info: info,
             root_path: path,
             root_fdl: fdl,
+            translate,
             segs: Vec::new(),
             infos: Vec::new(),
+            freshness: Vec::new(),
+            calls: plan.calls,
             mapping_cache: None,
             leaf_fn: None,
             execute_field_fn: None,
@@ -198,7 +210,10 @@ impl<'a, 'py> Walk<'a, 'py> {
         if self.leaf_fn.is_none() {
             self.leaf_fn = Some(self.executor.getattr("complete_leaf_value")?);
         }
-        self.leaf_fn.as_ref().expect("set above").call1((named, value))
+        self.leaf_fn
+            .as_ref()
+            .expect("set above")
+            .call1((named, value))
     }
 
     /// Hand an anomaly to `executor.complete_value` with the value already read, the node's
@@ -211,7 +226,7 @@ impl<'a, 'py> Walk<'a, 'py> {
             "complete_value",
             (
                 node.gql_type.bind(py),
-                self.fdl(),
+                self.fdl()?,
                 info,
                 path,
                 value,
@@ -279,7 +294,7 @@ impl<'a, 'py> Walk<'a, 'py> {
             self.executor,
             awaitable,
             gql_type.bind(self.py),
-            self.fdl(),
+            self.fdl()?,
             path,
         ))?;
         Ok(Slot::Pending(wrapped))
@@ -302,12 +317,7 @@ impl<'a, 'py> Walk<'a, 'py> {
     /// After an `Exception` below a parent with pending slots, settle them (and, for a list,
     /// the awaitables among the `remaining` items) in the background, as graphql-core does
     /// before it re-raises. Anything that is not an `Exception` just propagates.
-    fn settle(
-        &self,
-        err: &PyErr,
-        pending: Vec<Obj<'py>>,
-        remaining: Option<Obj<'py>>,
-    ) {
+    fn settle(&self, err: &PyErr, pending: Vec<Obj<'py>>, remaining: Option<Obj<'py>>) {
         let py = self.py;
         if matches!(self.aw, Aw::Never) || !err.is_instance_of::<PyException>(py) {
             return;
@@ -337,7 +347,9 @@ impl<'a, 'py> Walk<'a, 'py> {
             let list = list.clone();
             let mut index = 0;
             let live = std::iter::from_fn(move || {
-                let item = (index < list.len()).then(|| list.get_item(index).ok()).flatten();
+                let item = (index < list.len())
+                    .then(|| list.get_item(index).ok())
+                    .flatten();
                 index += 1;
                 item
             });
@@ -391,7 +403,9 @@ impl<'a, 'py> Walk<'a, 'py> {
             self.unwind(depth);
             return done;
         }
-        let done = match self.complete(inner, item).and_then(|slot| self.wrap(slot, &inner.gql_type))
+        let done = match self
+            .complete(inner, item)
+            .and_then(|slot| self.wrap(slot, &inner.gql_type))
         {
             Ok(done) => done,
             Err(err) => {
@@ -411,7 +425,14 @@ impl<'a, 'py> Walk<'a, 'py> {
         let path = self.path_of(self.segs.len())?;
         let awaitable = self.executor.call_method1(
             "complete_awaitable_list_item_value",
-            (item, inner.gql_type.bind(py), self.fdl(), info, path, py.None()),
+            (
+                item,
+                inner.gql_type.bind(py),
+                self.fdl()?,
+                info,
+                path,
+                py.None(),
+            ),
         )?;
         Ok(Slot::Pending(awaitable))
     }
@@ -437,7 +458,7 @@ impl<'a, 'py> Walk<'a, 'py> {
                 self.executor,
                 answer,
                 object.object_type.bind(py),
-                self.fdl(),
+                self.fdl()?,
                 path,
                 source,
             ))?;
@@ -447,7 +468,7 @@ impl<'a, 'py> Walk<'a, 'py> {
             let error = self.glue.type_error.bind(py).call1((
                 object.object_type.bind(py),
                 source,
-                self.fdl(),
+                self.fdl()?,
             ))?;
             return Err(PyErr::from_value(error));
         }
@@ -473,21 +494,37 @@ impl<'a, 'py> Walk<'a, 'py> {
                 out.set_item(field.key.bind(py), s.bind(py))?;
                 continue;
             }
+            // A called resolver is only called while the field still is what the plan was built
+            // from; otherwise (or when that cannot be told) graphql-core resolves it.
+            let delegated = matches!(field.node.kind, Kind::Delegate)
+                || (matches!(field.read, Read::Call { .. }) && self.is_stale(field));
             let depth = self.segs.len();
             self.segs.push(Seg::Field(field));
-            let done = if matches!(field.node.kind, Kind::Delegate) {
+            let done = if delegated {
                 // `execute_field` handles its own errors; what it raises is already located
                 // and goes to the parent untouched, as in `execute_fields`.
                 let done = self.execute_field(field, source);
                 self.unwind(depth);
                 done.and_then(|done| self.slot(done))
             } else {
-                match self.field(field, source, &mut src) {
-                    Ok(done) => Ok(done),
+                // `execute_field` builds the info outside its `try`: a failure there is not a
+                // field error, it goes to the parent untouched.
+                let built = match field.read {
+                    Read::Call { .. } => self.info().map(drop),
+                    _ => Ok(()),
+                };
+                match built {
                     Err(err) => {
-                        self.unwind(depth + 1);
-                        self.boundary(&field.node, err).map(Slot::Ready)
+                        self.unwind(depth);
+                        Err(err)
                     }
+                    Ok(()) => match self.field(field, source, &mut src) {
+                        Ok(done) => Ok(done),
+                        Err(err) => {
+                            self.unwind(depth + 1);
+                            self.boundary(&field.node, err).map(Slot::Ready)
+                        }
+                    },
                 }
             };
             self.unwind(depth);
@@ -510,18 +547,92 @@ impl<'a, 'py> Walk<'a, 'py> {
         self.finish(out.into_any(), slots)
     }
 
+    /// `stale`, answered once per called field and walk: a walk is one `Plan.complete` call, the
+    /// completion of one root field with everything below it.
+    fn is_stale(&mut self, field: &Field) -> bool {
+        if self.freshness.is_empty() {
+            self.freshness = vec![0; self.calls];
+        }
+        match self.freshness[field.slot] {
+            1 => false,
+            2 => true,
+            _ => {
+                // Anything that cannot be told counts as stale: graphql-core then decides.
+                let stale = self.stale(field).unwrap_or(true);
+                self.freshness[field.slot] = if stale { 2 } else { 1 };
+                stale
+            }
+        }
+    }
+
+    /// Tell whether a called resolver's field no longer is what the plan was built from.
+    ///
+    /// `execute_field` reads `field_def.resolve` and `field_def.args` on every call, so the plan
+    /// may not outlive a change to them: the resolver must still be the very object the plan
+    /// calls. A field built without arguments must still declare none (the node passes none: the
+    /// document is the one the plan was built from). When the arguments were cached,
+    /// `field_def.args` must be the same map with the same keys holding the same argument objects
+    /// with the same `default_value`, `default` and `out_name` objects. Fields read natively
+    /// without a call are never checked: a schema must not be mutated once executed.
+    fn stale(&self, field: &Field) -> PyResult<bool> {
+        let Read::Call { resolver, args } = &field.read else {
+            return Ok(false);
+        };
+        let py = self.py;
+        let field_def = field.field_def.bind(py);
+        if !field_def
+            .getattr(intern!(py, "resolve"))?
+            .is(resolver.bind(py))
+        {
+            return Ok(true);
+        }
+        let live = field_def.getattr(intern!(py, "args"))?;
+        let cached = match args {
+            Args::None => return live.is_truthy(),
+            Args::Coerce => return Ok(false),
+            Args::Cached(cached) => cached,
+        };
+        if !live.is(cached.args.bind(py)) {
+            return Ok(true);
+        }
+        let Ok(live) = live.cast::<PyDict>() else {
+            return Ok(true);
+        };
+        if live.len() != cached.guards.len() {
+            return Ok(true);
+        }
+        for ((key, arg), guard) in live.iter().zip(&cached.guards) {
+            if !arg.is(guard.arg.bind(py))
+                || !key.eq(guard.name.bind(py))?
+                || !arg
+                    .getattr(intern!(py, "default_value"))?
+                    .is(guard.value.bind(py))
+                || !arg
+                    .getattr(intern!(py, "default"))?
+                    .is(guard.default.bind(py))
+                || !arg
+                    .getattr(intern!(py, "out_name"))?
+                    .is(guard.out_name.bind(py))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Resolve and complete a field with graphql-core's own `executor.execute_field`, called as
     /// `execute_fields` calls it. The field's segment is already pushed.
     fn execute_field(&mut self, field: &'a Field, source: &Obj<'py>) -> PyResult<Obj<'py>> {
         let py = self.py;
         let path = self.path_of(self.segs.len())?;
+        let fdl = self.fdl_of(field)?;
         if self.execute_field_fn.is_none() {
             self.execute_field_fn = Some(self.executor.getattr("execute_field")?);
         }
         self.execute_field_fn.as_ref().expect("set above").call1((
             field.parent_type.bind(py),
             source,
-            field.fdl.bind(py),
+            fdl,
             path,
             py.None(),
         ))
@@ -542,7 +653,8 @@ impl<'a, 'py> Walk<'a, 'py> {
             Read::DictOrGetattrNone(attr) => {
                 let attr = attr.bind(py);
                 if let Some(dict) = &src.as_dict {
-                    dict.get_item(attr)?.unwrap_or_else(|| py.None().into_bound(py))
+                    dict.get_item(attr)?
+                        .unwrap_or_else(|| py.None().into_bound(py))
                 } else {
                     if src.is_dict.is_none() {
                         let dict_type = py.get_type::<PyDict>();
@@ -563,6 +675,32 @@ impl<'a, 'py> Walk<'a, 'py> {
                 }
             }
             Read::GetattrStrict(attr) => source.getattr(attr.bind(py))?,
+            Read::Call { resolver, args } => {
+                let info = self.info()?;
+                let resolver = resolver.bind(py);
+                match args {
+                    Args::None => resolver.call1((source, info))?,
+                    Args::Coerce => {
+                        let coerced = self.coerce_args(field)?;
+                        resolver.call((source, info), Some(&coerced))?
+                    }
+                    Args::Cached(Cached { cell, .. }) => {
+                        let cell = cell.bind(py);
+                        let coerced = match cell.get_item(0) {
+                            Ok(cached) => cached.cast_into::<PyDict>()?,
+                            Err(_) => {
+                                let coerced = self.coerce_args(field)?;
+                                // Another call may have filled the cell meanwhile: keep the first.
+                                if cell.is_empty() {
+                                    cell.append(&coerced)?;
+                                }
+                                coerced
+                            }
+                        };
+                        resolver.call((source, info), Some(&coerced))?
+                    }
+                }
+            }
         };
         if self.is_aw(&value)? {
             let info = self.info()?;
@@ -571,7 +709,7 @@ impl<'a, 'py> Walk<'a, 'py> {
                 "complete_awaitable_value",
                 (
                     field.node.gql_type.bind(py),
-                    field.fdl.bind(py),
+                    self.fdl_of(field)?,
                     info,
                     path,
                     &value,
@@ -582,6 +720,17 @@ impl<'a, 'py> Walk<'a, 'py> {
         }
         let slot = self.complete(&field.node, &value)?;
         self.wrap(slot, &field.node.gql_type)
+    }
+
+    /// Coerce the arguments of `field` with graphql-core's `get_argument_values`.
+    fn coerce_args(&self, field: &Field) -> PyResult<Bound<'py, PyDict>> {
+        let py = self.py;
+        let coerced = self.glue.coerce_args.bind(py).call1((
+            self.executor,
+            field.field_def.bind(py),
+            self.fdl_of(field)?,
+        ))?;
+        Ok(coerced.cast_into::<PyDict>()?)
     }
 
     /// `default_field_resolver`: `Mapping.get` for a mapping, `getattr` otherwise (None when the
@@ -631,7 +780,7 @@ impl<'a, 'py> Walk<'a, 'py> {
         let path = self.path_of(self.segs.len())?;
         self.executor.call_method1(
             "handle_field_error",
-            (err.value(py), node.gql_type.bind(py), self.fdl(), path),
+            (err.value(py), node.gql_type.bind(py), self.fdl()?, path),
         )?;
         Ok(py.None().into_bound(py))
     }
@@ -646,17 +795,47 @@ impl<'a, 'py> Walk<'a, 'py> {
 
     /// Index and definition of the nearest enclosing field segment, if below the root field.
     fn enclosing(&self) -> Option<(usize, &'a Field)> {
-        self.segs.iter().enumerate().rev().find_map(|(index, seg)| match seg {
-            Seg::Field(field) => Some((index, *field)),
-            Seg::Item(_) => None,
-        })
+        self.segs
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, seg)| match seg {
+                Seg::Field(field) => Some((index, *field)),
+                Seg::Item(_) => None,
+            })
     }
 
-    /// The field-details list of the nearest enclosing field.
-    fn fdl(&self) -> &Obj<'py> {
+    /// The field-details list of the nearest enclosing field, in the document being executed.
+    fn fdl(&self) -> PyResult<Obj<'py>> {
         match self.enclosing() {
-            Some((_, field)) => field.fdl.bind(self.py),
-            None => self.root_fdl,
+            Some((_, field)) => self.fdl_of(field),
+            None => Ok(self.root_fdl.clone()),
+        }
+    }
+
+    /// The field-details list of `field`, in the document being executed.
+    ///
+    /// A plan built from another document with the same text holds that document's nodes; they
+    /// are never handed to Python, `translate` swaps them for the current ones. For the document
+    /// the plan was built from there is no `translate` and this is the stored list.
+    fn fdl_of(&self, field: &Field) -> PyResult<Obj<'py>> {
+        let py = self.py;
+        match self.translate {
+            None => Ok(field.fdl.bind(py).clone()),
+            Some(translate) => translate.call1((field.fdl.bind(py),))?.get_item(0),
+        }
+    }
+
+    /// A fresh list of the field nodes of `field`, in the document being executed.
+    fn nodes_of(&self, field: &Field) -> PyResult<Bound<'py, PyList>> {
+        let py = self.py;
+        match self.translate {
+            None => Ok(field.nodes.bind(py).to_list()),
+            Some(translate) => Ok(translate
+                .call1((field.fdl.bind(py),))?
+                .get_item(1)?
+                .cast_into::<PyTuple>()?
+                .to_list()),
         }
     }
 
@@ -675,7 +854,7 @@ impl<'a, 'py> Walk<'a, 'py> {
             "build_resolve_info",
             (
                 field.field_def.bind(py),
-                field.nodes.bind(py).to_list(),
+                self.nodes_of(field)?,
                 field.parent_type.bind(py),
                 path,
             ),

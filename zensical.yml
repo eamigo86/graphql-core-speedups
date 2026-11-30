@@ -97,6 +97,7 @@ nav:
     - Graphene: integrations/graphene.md
     - Web frameworks: integrations/web-frameworks.md
   - Benchmarks:
+    - 0.3.0 results: v0.3/results.md
     - Overview: benchmarks.md
     - Schema and data: benchmarks/schema.md
     - v0.1 results: v0.1/results.md

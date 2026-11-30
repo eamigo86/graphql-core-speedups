@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 
 from graphql import ExecutionResult
 
@@ -42,6 +43,15 @@ def build() -> Case:
         assert result.data == expected
 
     return Case("small", SCHEMA, make_document(SCHEMA, QUERY), root, check)
+
+
+def build_fresh() -> Case:
+    """Build the small query case, parsing the query again on every execution.
+
+    Returns:
+        The benchmark case.
+    """
+    return replace(build(), name="small-fresh", source=QUERY)
 
 
 def main() -> None:

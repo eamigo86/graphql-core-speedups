@@ -180,7 +180,7 @@ def probe(run: Any, executor_class: Any) -> None:
             "no middleware": mm is None or not mm.middlewares,
             "field_resolver is default": e.field_resolver is default_field_resolver,
             "abort_signal is None": e.abort_signal is None,
-            "document static": ex._document_is_static(e.operation, e.fragment_definitions),
+            "document static": e._document_is_static(),
             "class keeps skipped methods": not ex._overrides_skipped(cls),
         }
         say(f"  is_awaitable is {aw_kind}; supported: {checks['is_awaitable is supported']}")

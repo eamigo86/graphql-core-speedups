@@ -7,7 +7,9 @@ and call-counting resolvers are never shared between the two runs. Every attribu
 ``Mapping.get`` read of a described object and every call of a custom resolver is logged, so the
 two runs must also read and resolve exactly the same things in the same order. A custom resolver
 reads the field like ``default_field_resolver`` and raises when the value is an exception, so
-objects mix native and delegated fields.
+objects mix native and called fields. Resolver fields also declare arguments (``tag`` with a
+default, ``n``) and one query passes literal ones, some of them invalid, so argument coercion,
+its errors and the arguments each resolver receives are compared too.
 
 The async test runs ``graphql.execute`` on the same kind of data where some values are awaitables
 (settling at once or after a loop turn, or raising) and custom resolvers may be ``async def``,
@@ -29,7 +31,7 @@ import inspect
 import json
 import os
 from collections.abc import Generator, Iterator, Mapping
-from dataclasses import make_dataclass
+from dataclasses import make_dataclass, replace
 from decimal import Decimal
 from functools import cache, lru_cache, partial
 from types import SimpleNamespace
@@ -37,14 +39,23 @@ from typing import Any
 
 import pytest
 from graphql import (
+    REMOVE,
     DocumentNode,
+    FieldNode,
+    GraphQLArgument,
+    GraphQLInt,
     GraphQLResolveInfo,
     GraphQLSchema,
+    GraphQLString,
+    NameNode,
+    SelectionSetNode,
+    Visitor,
     build_schema,
     default_field_resolver,
     execute,
     execute_sync,
     parse,
+    visit,
 )
 from graphql.pyutils import is_awaitable
 from graphql_core_speedups import FastExecutor
@@ -92,10 +103,83 @@ ALIASED = (
     " job { id org_name } partner { id name } pets { name kind: type __typename }"
     " school { id name } __typename }"
 )
-QUERIES = (large_response.QUERY, small_query.QUERY, ALIASED)
+# Arguments on many fields: valid ones, an invalid one (``n: "oops"``) and ones the fields that
+# have no custom resolver do not declare (those are handed to graphql-core).
+WITH_ARGS = (
+    '{ people { ...P } me: person { who: name(tag: "x", n: 1) __typename ...P } __typename }'
+    ' fragment P on Person { id name(n: 2) bad: name(n: "oops") nick: name(tag: "t")'
+    ' age(tag: "a") address { street(n: 3) number } job { id(tag: "j") org_name }'
+    ' partner { id name(tag: "p", n: 4) } pets { name(n: 5) kind: type(tag: "k") __typename }'
+    " school { id name } __typename }"
+)
+QUERIES = (large_response.QUERY, small_query.QUERY, ALIASED, WITH_ARGS)
+ARGS_DOC = QUERIES.index(WITH_ARGS)
 DOCS = [parse(q) for q in QUERIES]
 # The same operations with error propagation disabled (graphql-core reads the flag only there).
-DOCS_NO_PROPAGATION = [parse("query @experimental_disableErrorPropagation " + q) for q in QUERIES]
+NO_PROPAGATION_QUERIES = tuple("query @experimental_disableErrorPropagation " + q for q in QUERIES)
+DOCS_NO_PROPAGATION = [parse(q) for q in NO_PROPAGATION_QUERIES]
+
+
+def fresh_document(doc_index: int, propagate: bool) -> DocumentNode:
+    """Parse a query text again, as a web framework does for every request.
+
+    Plans built from the module's documents (or from an earlier fresh parse) are shared with
+    the new document object through the structural cache keys, so a run with it checks that
+    nothing of the old document leaks into the result, errors and their locations included.
+
+    Args:
+        doc_index: Index of the query in ``QUERIES``.
+        propagate: Whether to take the text with error propagation enabled.
+
+    Returns:
+        A new document with the text of ``DOCS[doc_index]`` (or its no-propagation twin).
+    """
+    return parse((QUERIES if propagate else NO_PROPAGATION_QUERIES)[doc_index])
+
+
+class _Edit(Visitor):
+    """Edit the first selection of a parsed document, keeping the ``loc`` of every node."""
+
+    def __init__(self, kind: int) -> None:
+        """Choose the edit.
+
+        Args:
+            kind: 0 adds a ``__typename`` field, 1 renames the first field, 2 removes it.
+        """
+        super().__init__()
+        self.kind, self.done = kind, False
+
+    def enter_selection_set(self, node: SelectionSetNode, *args: Any) -> Any:
+        """Append ``__typename`` to the first selection set."""
+        if self.kind or self.done:
+            return None
+        self.done = True
+        extra = FieldNode(name=NameNode(value="__typename"))
+        return replace(node, selections=(*node.selections, extra))
+
+    def enter_field(self, node: FieldNode, *args: Any) -> Any:
+        """Rename or remove the first field."""
+        if self.kind == 0 or self.done:
+            return None
+        self.done = True
+        if self.kind == 2:
+            return REMOVE
+        return replace(node, name=NameNode(value="__typename"), arguments=())
+
+
+def edited_document(doc_index: int, propagate: bool) -> DocumentNode:
+    """Parse a query text and edit the AST while keeping its locations.
+
+    The plans of the unedited text must not be reused for it, and it must not replace them.
+
+    Args:
+        doc_index: Index of the query in ``QUERIES``.
+        propagate: Whether to take the text with error propagation enabled.
+
+    Returns:
+        The edited document: a field added, renamed or removed, by ``doc_index``.
+    """
+    return visit(fresh_document(doc_index, propagate), _Edit(doc_index % 3))  # type: ignore[no-any-return]
 
 
 def sdl_for(flags: tuple[bool, ...], custom: bool = False) -> str:
@@ -146,6 +230,9 @@ _LOG: list[list[str]] = [[]]  # the log of the run in progress, for the custom r
 def _resolver(mode: str) -> Any:
     """Build a custom resolver: read like the default one, log the call, raise exceptions.
 
+    The log line carries the response path, the arguments received and the parent type and
+    field name of the info.
+
     Args:
         mode: ``"sync"`` for a plain function, ``"async"`` for a coroutine function that awaits
             nothing and ``"sleep"`` for one that waits a loop turn before returning.
@@ -154,10 +241,11 @@ def _resolver(mode: str) -> Any:
         The resolver function.
     """
 
-    def resolve(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+    def resolve(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> Any:
         """Read the field, record the call and raise the value if it is an exception."""
         value = default_field_resolver(source, info)
-        _LOG[0].append("resolve " + ".".join(map(str, info.path.as_list())))
+        path = ".".join(map(str, info.path.as_list()))
+        _LOG[0].append(f"resolve {path} {sorted(args.items())} {info.parent_type.name}")
         if isinstance(value, Exception):
             raise value
         return value
@@ -165,9 +253,9 @@ def _resolver(mode: str) -> Any:
     if mode == "sync":
         return resolve
 
-    async def resolve_async(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+    async def resolve_async(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> Any:
         """Run ``resolve`` in a coroutine, after a loop turn in ``"sleep"`` mode."""
-        value = resolve(source, info)
+        value = resolve(source, info, **args)
         if mode == "sleep":
             await asyncio.sleep(0)
         # An async function returns a settled value, not an awaitable (its text form would
@@ -220,7 +308,7 @@ def _marked_resolver(name: str, kind: str) -> Any:
         resolve = partial(_read_attr_for_partial, name, strict)
     else:
 
-        def resolve(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        def resolve(source: Any, info: GraphQLResolveInfo[Any], **_: Any) -> Any:
             """Read the attribute."""
             return _read_attr(name, strict, source)
 
@@ -232,7 +320,7 @@ def _marked_resolver(name: str, kind: str) -> Any:
     return resolve
 
 
-def _read_attr_for_partial(name: str, strict: bool, source: Any, info: Any) -> Any:
+def _read_attr_for_partial(name: str, strict: bool, source: Any, info: Any, **_: Any) -> Any:
     """Read an attribute; ``functools.partial`` binds the first two arguments."""
     return _read_attr(name, strict, source)
 
@@ -311,7 +399,12 @@ def schema_for(
         schema.type_map["Slug"].coerce_output_value = _slug  # type: ignore[attr-defined]
         schema.type_map["PetType"].coerce_output_value = _pet_type  # type: ignore[attr-defined]
     for tname, fname in resolvers:
-        schema.type_map[tname].fields[fname].resolve = _resolver(mode)  # type: ignore[attr-defined]
+        field = schema.type_map[tname].fields[fname]  # type: ignore[attr-defined]
+        field.resolve = _resolver(mode)
+        field.args = {
+            "tag": GraphQLArgument(GraphQLString, default_value="dflt"),
+            "n": GraphQLArgument(GraphQLInt),
+        }
     for tname, fname, kind in sorted(markers):
         schema.type_map[tname].fields[fname].resolve = _marked_resolver(fname, kind)  # type: ignore[attr-defined]
     for tname, behaviour in sorted(checks):
@@ -783,6 +876,26 @@ MIXED: frozenset[tuple[str, str]] = frozenset({("Person", "name"), ("Pet", "type
     markers=frozenset({("Person", "name", "strict"), ("Pet", "type", "none")}),
     checks=frozenset({("Person", "false"), ("Job", "raise")}),
 )
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=ARGS_DOC,
+    root=_valid_root(),
+    custom=False,
+    propagate=True,
+    resolvers=MIXED,
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=ARGS_DOC,
+    root=_valid_root(),
+    custom=False,
+    propagate=False,
+    resolvers=frozenset({("Person", "name"), ("Pet", "name"), ("Address", "street")}),
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
+)
 @given(
     flags=st.tuples(*[st.booleans()] * N_FLAGS),
     doc_index=st.integers(0, len(DOCS) - 1),
@@ -810,11 +923,21 @@ def test_fast_matches_plain(
     before = native_probe.snapshot()
     fast, fast_log = _run(schema, document, root, fast=True)
     after = native_probe.snapshot()
+    again, again_log = _run(schema, fresh_document(doc_index, propagate), root, fast=True)
+    # An edited AST of the same text (locations kept) runs as written, and leaves the plans alone.
+    edited = edited_document(doc_index, propagate)
+    edited_plain, edited_plain_log = _run(schema, edited, root, fast=False)
+    edited_fast, edited_fast_log = _run(schema, edited, root, fast=True)
+    after_edit, after_edit_log = _run(schema, fresh_document(doc_index, propagate), root, fast=True)
     done = after["native_completions"] - before["native_completions"]
     aborted = after["aborts"] - before["aborts"]
     event("fallback-only" if not done else "native-partial" if aborted else "native-complete")
     if done and resolvers:
         event("native-with-custom-resolvers")
+    if done and resolvers and doc_index == ARGS_DOC:
+        event("native-with-resolver-args")
+    if resolvers and any(line.startswith("resolve") and "[(" in line for line in fast_log):
+        event("resolver-called-with-args")
     if done and markers:
         event("native-with-markers")
     if done and checks:
@@ -831,7 +954,13 @@ def test_fast_matches_plain(
         event("native-no-propagation" + ("-with-errors" if "errors" in fast else ""))
     assert fast == plain
     assert json.dumps(fast) == json.dumps(plain)
+    assert (edited_fast, edited_fast_log) == (edited_plain, edited_plain_log)
+    assert (after_edit, after_edit_log) == (again, again_log)
     assert fast_log == plain_log
+    # The same text parsed again shares the plans and must give the same everything.
+    assert again == plain
+    assert json.dumps(again) == json.dumps(plain)
+    assert again_log == plain_log
 
 
 def _marked_hook(value: Any) -> bool:
@@ -915,6 +1044,18 @@ async def _run_async(
     mode="async",
     hook=_marked_hook,
 )
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=ARGS_DOC,
+    root=_valid_root(),
+    custom=False,
+    propagate=True,
+    resolvers=MIXED,
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
+    mode="sleep",
+    hook=_marked_hook,
+)
 @given(
     flags=st.tuples(*[st.booleans()] * N_FLAGS),
     doc_index=st.integers(0, len(DOCS) - 1),
@@ -954,10 +1095,20 @@ def test_fast_matches_plain_async(
     before = native_probe.snapshot()
     fast, fast_log = asyncio.run(_run_async(schema, document, root, True, hook))
     after = native_probe.snapshot()
+    fresh = fresh_document(doc_index, propagate)
+    again, again_log = asyncio.run(_run_async(schema, fresh, root, True, hook))
+    edited = edited_document(doc_index, propagate)
+    edited_plain, _ = asyncio.run(_run_async(schema, edited, root, False, hook))
+    edited_fast, _ = asyncio.run(_run_async(schema, edited, root, True, hook))
+    after_edit, _ = asyncio.run(
+        _run_async(schema, fresh_document(doc_index, propagate), root, True, hook)
+    )
     done = after["native_completions"] - before["native_completions"]
     event("fallback-only" if not done else "native")
     if done and resolvers and mode != "sync":
         event("native-with-async-resolvers")
+    if done and resolvers and doc_index == ARGS_DOC:
+        event("native-with-resolver-args")
     if done and any(line.startswith("await") for line in fast_log):
         event("native-with-awaited-values")
     if done and markers:
@@ -971,3 +1122,8 @@ def test_fast_matches_plain_async(
     assert fast == plain
     assert json.dumps(fast) == json.dumps(plain)
     assert fast_log == plain_log
+    assert again == plain
+    assert json.dumps(again) == json.dumps(plain)
+    assert again_log == plain_log
+    assert edited_fast == edited_plain
+    assert after_edit == plain

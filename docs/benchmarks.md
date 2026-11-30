@@ -16,6 +16,27 @@ Quote the range, not one figure: timings on this machine vary by several percent
 The full tables, the reproduction commands, the comparison with the spike prototype and the framework reach
 are in [v0.1 results](v0.1/results.md).
 
+## 0.3.0 (unreleased)
+
+The final 0.3.0 measurement times every framework with and without `FastExecutor`, interleaved, with a
+control arm. The summary table, the library cases, the commands and the limits are in
+[0.3.0 results](v0.3/results.md); the recorded files are in `bench/results/v0.3/`. In short: large responses
+gain 8.331–17.275× where the native path applies, small web queries 1.015–1.056×, and Strawberry and
+django-graphex 4.4.0 gain nothing (0.968–1.014×) until they mark their resolvers.
+
+`bench.compare --repeat 21` (`bench/results/v0.3/compare-3.3.2.json`), same machine, which was under load
+from other processes (load average 5.52 / 5.11 / 4.88 at the start of the run, 4.67 / 4.16 / 4.28 at the end), commit `a08549b`:
+
+| Workload | Faster than plain graphql-core |
+|----------|-------------------------------:|
+| Large response (issue #189, 5,000 persons) | 14.70× |
+| Small query (one person, 17 fields) | 4.03× |
+| Small query, parsed on every call (`small-fresh`) | 1.36× |
+| Large response, parsed on every call (`large-fresh`) | 14.96× |
+| Large query, custom resolver on `Person.name` and `Pet.name` (`mixed`) | 4.35× (fast IQR 58.5 %, not reliable) |
+| The same resolvers marked as attribute reads (`mixed-marked`) | 18.50× |
+| Introspection (now runs in the native walk) | 1.47× |
+
 ## 0.2.0 (unreleased)
 
 `bench.compare --repeat 21` on this branch, recorded in `bench/results/v0.2/compare-3.3.2.json` (the same
@@ -30,7 +51,7 @@ machine, shared with other running work):
 | Introspection (cannot use the native path) | 1.01× |
 
 `mixed` was 1.47× with 0.1.0, because the custom resolver kept each `Person` and `Pet` in graphql-core; with
-mixed objects only the resolver field is delegated. The runs move: a second run
+mixed objects only the resolver field is delegated. The 0.2.0 runs move: a second run
 (`compare-3.3.2-rerun.json`) gave 14.82×, 4.16×, 6.62×, 8.06× and 1.01×, and earlier runs recorded in
 `compare-3.3.2-f3f4.json` and `compare-3.3.2-mixed-rerun.json` gave 13.89× and 4.24× for large and small,
 and 3.45× and 6.33× for `mixed`, 7.93× and 13.88× for `mixed-marked`. Quote ranges, not one figure. See the
@@ -51,4 +72,6 @@ changed what it passes.
 
 The Strawberry overhead gate (1,000 people with 3 friends each, own executor against the combined class) is
 1.00× in 0.2.0 (0.1.0: 1.01×), target 0.95× or better: PASS. The probes run synchronously, so they do not
-show the async change; the async observations are in [Integrations](integrations/index.md).
+show the async change; the async observations are in [Integrations](integrations/index.md). The 0.3.0
+(unreleased) outcomes, measured with timings, are in [0.3.0 results](v0.3/results.md): the only change from
+this table is django-graphex with the unreleased markers PR, which is native (`execute_field` 2002 → 1).

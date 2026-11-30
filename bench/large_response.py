@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 
 from graphql import ExecutionResult
 
@@ -48,6 +49,18 @@ def build(n: int = 5000) -> Case:
         assert result.data == expected, "data differs from the expected rows"
 
     return Case("large", SCHEMA, make_document(SCHEMA, QUERY), root, check)
+
+
+def build_fresh(n: int = 5000) -> Case:
+    """Build the large response case, parsing the query again on every execution.
+
+    Args:
+        n: Number of persons, one pet each.
+
+    Returns:
+        The benchmark case.
+    """
+    return replace(build(n), name="large-fresh", source=QUERY)
 
 
 def main() -> None:

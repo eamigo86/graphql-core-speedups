@@ -31,9 +31,14 @@ class Case:
     check: Callable[[ExecutionResult], None]
     # Longer samples average out cases whose calls alternate with full GC passes.
     min_sample_s: float = 0.2
+    # When set, every ``execute`` parses this text again, as a web framework does per request,
+    # instead of reusing ``document``.
+    source: str | None = None
 
     def execute(self, executor_class: type[Executor[Any]] | None = None) -> ExecutionResult:
         """Execute the document synchronously against the root value.
+
+        A case with a ``source`` parses it on every call, so the timing includes the parse.
 
         Args:
             executor_class: Executor to use, or None for graphql-core's default.
@@ -41,8 +46,9 @@ class Case:
         Returns:
             The execution result.
         """
+        document = self.document if self.source is None else graphql.parse(self.source)
         return graphql.execute_sync(
-            self.schema, self.document, self.root_value, executor_class=executor_class
+            self.schema, document, self.root_value, executor_class=executor_class
         )
 
 

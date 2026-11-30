@@ -1,0 +1,18 @@
+ariadne: with and without FastExecutor, interleaved in one process, repeat 21, large = 5000 persons
+python 3.12.11, Apple M3 Max (16 cpus), Darwin 27.2.0, power: -InternalBattery-0 (id=38010979)	80%; AC attached; not charging present: true
+speedups git a08549b6bd7a442bea19e2b2302c6aeee7d5e3b7 (dirty), native extension: True
+graphql-core 3.3.2 (index)
+graphql-core-speedups: 0.3.0 (file:///Users/eamigo/Documents/Work/graphql-core-speedups)
+ariadne: 1.1.1 (index)
+speed-up = without median / with median; control = the with arm against itself
+(the noise floor of the pairing: it should read 1.000x)
+
+| variant | workload | without median | with median | speed-up | without IQR % | with IQR % | control | execute_field without -> with | native |
+|---|---|---|---|---|---|---|---|---|---|
+| graphql_sync | large | 150.973 ms | 8.879 ms | 17.004× | 1.7 | 3.3 | 0.994× | 95001 -> 1 | True |
+| graphql (async) | large | 167.873 ms | 14.133 ms | 11.878× | 1.6 | 4.2 | 1.005× | 95001 -> 1 | True |
+| graphql_sync | small | 615.218 µs | 583.586 µs | 1.054× | 5.7 | 3.8 | 1.005× | 17 -> 1 | True |
+| graphql (async) | small | 647.578 µs | 613.618 µs | 1.055× | 1.4 | 3.8 | 1.002× | 17 -> 1 | True |
+| graphql_sync | mixed | 150.597 ms | 17.318 ms | 8.696× | 2.0 | 2.6 | 1.010× | 95001 -> 1 | True |
+| graphql (async) | mixed | 166.198 ms | 22.599 ms | 7.354× | 0.9 | 2.8 | 1.002× | 95001 -> 1 | True |
+

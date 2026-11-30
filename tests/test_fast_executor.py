@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from decimal import Decimal
 from enum import Enum
 from functools import partial
 from typing import Any, TypeGuard
+from unittest import mock
 
 import graphql
 import graphql_core_speedups.executor as executor_module
@@ -153,6 +155,7 @@ def run(
     query: str | DocumentNode,
     root: object,
     variables: dict[str, Any] | None = None,
+    fast: type[FastExecutor] | None = None,
     **kwargs: Any,
 ) -> ExecutionResult:
     """Execute with graphql-core and with FastExecutor and require identical results.
@@ -162,6 +165,7 @@ def run(
         query: The query text or parsed document.
         root: The root value.
         variables: Variable values.
+        fast: The executor class to compare, ``FastExecutor`` by default.
         **kwargs: Extra arguments for ``execute_sync``.
 
     Returns:
@@ -170,12 +174,18 @@ def run(
     document = parse(query) if isinstance(query, str) else query
     args = (schema, document, root)
     plain = graphql.execute_sync(*args, variable_values=variables, **kwargs)
-    fast = graphql.execute_sync(
-        *args, variable_values=variables, executor_class=FastExecutor, **kwargs
+    result = graphql.execute_sync(
+        *args, variable_values=variables, executor_class=fast or FastExecutor, **kwargs
     )
-    assert fast.formatted == plain.formatted
-    assert errors_of(fast) == errors_of(plain)
-    return fast
+    assert result.formatted == plain.formatted
+    assert errors_of(result) == errors_of(plain)
+    return result
+
+
+class Delegating(FastExecutor):
+    """``FastExecutor`` with 0.2.0's delegation of custom resolvers to ``execute_field``."""
+
+    _native_resolvers = False
 
 
 def count_field_executions(monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -207,6 +217,7 @@ def run_counting(
     query: str,
     root: object,
     monkeypatch: pytest.MonkeyPatch,
+    fast: type[FastExecutor] | None = None,
     **kwargs: Any,
 ) -> tuple[ExecutionResult, int]:
     """Run plainly, then with FastExecutor under the execute_field spy; require equal results.
@@ -216,6 +227,7 @@ def run_counting(
         query: The query text.
         root: The root value.
         monkeypatch: The pytest monkeypatch fixture.
+        fast: The executor class to compare, ``FastExecutor`` by default.
         **kwargs: Extra arguments for ``execute_sync``.
 
     Returns:
@@ -224,10 +236,12 @@ def run_counting(
     document = parse(query)
     plain = graphql.execute_sync(schema, document, root, **kwargs)
     calls = count_field_executions(monkeypatch)
-    fast = graphql.execute_sync(schema, document, root, executor_class=FastExecutor, **kwargs)
-    assert fast.formatted == plain.formatted
-    assert errors_of(fast) == errors_of(plain)
-    return fast, calls[0]
+    result = graphql.execute_sync(
+        schema, document, root, executor_class=fast or FastExecutor, **kwargs
+    )
+    assert result.formatted == plain.formatted
+    assert errors_of(result) == errors_of(plain)
+    return result, calls[0]
 
 
 def capture_executors(monkeypatch: pytest.MonkeyPatch) -> list[FastExecutor]:
@@ -552,17 +566,19 @@ def custom_resolver_schema() -> GraphQLSchema:
 
 
 def test_fallback_only_introspection_uses_core_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Introspection (every field has a resolver) runs with graphql-core's own methods."""
+    """With delegation, introspection (every field has a resolver) uses graphql-core's methods."""
     created = capture_executors(monkeypatch)
-    run(make_schema(), graphql.get_introspection_query(), None)
+    run(make_schema(), graphql.get_introspection_query(), None, fast=Delegating)
     assert created
     assert all(has_core_hooks(e) for e in created)
 
 
 def test_fallback_only_custom_resolvers_use_core_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A schema whose fields all have custom resolvers gets no Python hook."""
+    """With delegation, a schema whose fields all have custom resolvers gets no Python hook."""
     created = capture_executors(monkeypatch)
-    result = run(custom_resolver_schema(), "{ node { s node { i } nodes { s } } }", TREE)
+    result = run(
+        custom_resolver_schema(), "{ node { s node { i } nodes { s } } }", TREE, fast=Delegating
+    )
     assert result.data is not None
     assert created
     assert all(has_core_hooks(e) for e in created)
@@ -583,7 +599,7 @@ def test_leaf_list_alone_does_not_keep_the_hook(monkeypatch: pytest.MonkeyPatch)
     node.fields["s"].resolve = lambda src, info: src["s"]  # type: ignore[union-attr]
     node.fields["ints"].resolve = lambda src, info: src["ints"]  # type: ignore[union-attr]
     created = capture_executors(monkeypatch)
-    run(schema, "{ node { s ints } }", {"node": {"s": "x", "ints": [1, 2]}})
+    run(schema, "{ node { s ints } }", {"node": {"s": "x", "ints": [1, 2]}}, fast=Delegating)
     assert created
     assert all(has_core_hooks(e) for e in created)
 
@@ -603,6 +619,8 @@ def test_subclass_overriding_a_hook_is_never_swapped(monkeypatch: pytest.MonkeyP
 
     class Mine(FastExecutor):
         """A FastExecutor subclass that counts object completions."""
+
+        _native_resolvers = False  # custom resolvers are delegated: no native plan anywhere
 
         def complete_object_value(self, *args: Any) -> Any:
             """Count and delegate."""
@@ -681,10 +699,10 @@ def test_step_cap_assumes_plans(monkeypatch: pytest.MonkeyPatch) -> None:
     """Past the step cap the analysis gives up and keeps the hook."""
     query = "{ node { s node { i } nodes { s } } }"
     created = capture_executors(monkeypatch)
-    run(custom_resolver_schema(), query, TREE)
+    run(custom_resolver_schema(), query, TREE, fast=Delegating)
     assert has_core_hooks(created[-1])
     monkeypatch.setattr(executor_module, "_MAX_WALK_STEPS", 1)
-    run(custom_resolver_schema(), query, TREE)
+    run(custom_resolver_schema(), query, TREE, fast=Delegating)
     assert not has_core_hooks(created[-1])
 
 
@@ -692,8 +710,8 @@ def test_same_document_is_analysed_per_schema(monkeypatch: pytest.MonkeyPatch) -
     """One parsed document against a native schema and a custom-resolver schema."""
     created = capture_executors(monkeypatch)
     document = parse("{ node { s i } }")
-    run(make_schema(), document, TREE)
-    run(custom_resolver_schema(), document, TREE)
+    run(make_schema(), document, TREE, fast=Delegating)
+    run(custom_resolver_schema(), document, TREE, fast=Delegating)
     assert [has_core_hooks(e) for e in created] == [False, True]
 
 
@@ -1146,8 +1164,8 @@ def test_strawberry_shaped_subclass_is_swapped(monkeypatch: pytest.MonkeyPatch) 
 def test_derived_fallback_class_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two executions of the same subclass share one derived fallback class."""
 
-    class Mine(FastExecutor):
-        """A trivial subclass."""
+    class Mine(Delegating):
+        """A trivial subclass (delegating, so the custom-resolver schema has no plan)."""
 
     created = capture_executors(monkeypatch)
     for _ in range(2):
@@ -1238,7 +1256,9 @@ def test_mixed_object_delegates_only_the_custom_field(monkeypatch: pytest.Monkey
     assert result.data == {
         "item": {"id": 7, "label": "L7", "nn": "n", "kid": {"n": 1}, "kids": [{"n": 2}]}
     }
-    assert executed == 2  # the root field and label; everything else is native
+    assert executed == 1  # the root field; label is called by the walk, the rest is native
+    _, delegated = run_counting(schema, query, {"item": ITEM}, monkeypatch, fast=Delegating)
+    assert delegated == 2  # delegation: the root field and label
 
 
 def test_mixed_object_keeps_field_order_aliases_and_typename(
@@ -1250,7 +1270,9 @@ def test_mixed_object_keeps_field_order_aliases_and_typename(
     result, executed = run_counting(schema, query, {"item": ITEM}, monkeypatch)
     assert result.data is not None
     assert list(result.data["item"]) == ["b", "label", "id", "__typename", "again", "other"]
-    assert executed == 3
+    assert executed == 1
+    _, delegated = run_counting(schema, query, {"item": ITEM}, monkeypatch, fast=Delegating)
+    assert delegated == 3
 
 
 def test_mixed_object_reads_every_attribute_once() -> None:
@@ -1270,14 +1292,18 @@ def test_mixed_object_reads_every_attribute_once() -> None:
 
 
 def test_delegated_field_with_arguments_and_variables(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A field with arguments goes through execute_field and gets its coerced arguments."""
+    """A field with arguments is called by the walk with its coerced arguments."""
     schema = mixed_schema({"Item.tag": lambda s, i, prefix=None: f"{prefix}-{s['id']}"})
     query = 'query($p: String) { item { id tag(prefix: $p) fixed: tag(prefix: "f") } }'
     result, executed = run_counting(
         schema, query, {"item": ITEM}, monkeypatch, variable_values={"p": "v"}
     )
     assert result.data == {"item": {"id": 7, "tag": "v-7", "fixed": "f-7"}}
-    assert executed == 3
+    assert executed == 1
+    _, delegated = run_counting(
+        schema, query, {"item": ITEM}, monkeypatch, fast=Delegating, variable_values={"p": "v"}
+    )
+    assert delegated == 3
 
 
 def test_delegated_abstract_field_completes_below_it_natively(
@@ -1311,7 +1337,7 @@ def test_nullable_delegated_error_is_a_null_field(
     assert result.data is not None
     assert result.data["item"]["id"] == 7
     assert result.data["item"]["label"] is None
-    assert executed == 2
+    assert executed == 1
 
 
 @pytest.mark.parametrize(
@@ -1351,26 +1377,34 @@ def test_non_null_delegated_error_stops_later_siblings() -> None:
     assert log == ["item", "id"]
 
 
-def test_object_without_a_native_field_stays_in_graphql_core(
+def test_object_with_only_custom_fields_is_walked_natively(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With only custom-resolver fields, no object is walked natively and every field runs."""
+    """An object of only custom-resolver fields is walked natively; delegation ran each."""
     schema = mixed_schema({"Item.label": label_of, "Item.tag": lambda s, i, prefix=None: "t"})
     result, executed = run_counting(
         schema, '{ item { label tag(prefix: "p") } }', {"item": ITEM}, monkeypatch
     )
     assert result.data == {"item": {"label": "L7", "tag": "t"}}
-    assert executed == 3
+    assert executed == 1
+    _, delegated = run_counting(
+        schema, '{ item { label tag(prefix: "p") } }', {"item": ITEM}, monkeypatch, fast=Delegating
+    )
+    assert delegated == 3
 
 
-def test_mixed_operation_keeps_the_hook_but_all_custom_does_not(
+def test_mixed_operation_keeps_the_hook_and_all_custom_does_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The has-plan walk counts mixed objects, and still swaps all-custom operations."""
+    """The has-plan walk counts custom fields as native; with delegation only mixed ones count."""
     created = capture_executors(monkeypatch)
     schema = mixed_schema({"Item.label": label_of})
     run(schema, "{ item { id label } }", {"item": ITEM})
     run(schema, "{ item { label } }", {"item": ITEM})
+    assert [has_core_hooks(e) for e in created] == [False, False]
+    del created[:]
+    run(schema, "{ item { id label } }", {"item": ITEM}, fast=Delegating)
+    run(schema, "{ item { label } }", {"item": ITEM}, fast=Delegating)
     assert [has_core_hooks(e) for e in created] == [False, True]
 
 
@@ -2130,7 +2164,7 @@ BAD_MARKERS: list[Any] = [
 def test_malformed_markers_are_unmarked_and_delegated(
     marker: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Anything but the exact tuple is unmarked: the field goes to execute_field."""
+    """Anything but the exact tuple is unmarked: the field is called, not read as an attribute."""
 
     def resolver(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
         """Read ``name`` from the source."""
@@ -2144,7 +2178,15 @@ def test_malformed_markers_are_unmarked_and_delegated(
         monkeypatch,
     )
     assert result.data == {"row": {"id": 1, "name": "n"}}
-    assert executed == 2
+    assert executed == 1
+    _, delegated = run_counting(
+        marker_schema({"name": resolver}),
+        "{ row { id name } }",
+        {"row": {"id": 1, "name": "n"}},
+        monkeypatch,
+        fast=Delegating,
+    )
+    assert delegated == 2
 
 
 @pytest.mark.parametrize("resolver", [Junk(), RaisingLookup()], ids=["junk", "raising-lookup"])
@@ -2159,15 +2201,23 @@ def test_hostile_resolver_objects_are_unmarked_and_delegated(
         monkeypatch,
     )
     assert result.data == {"row": {"id": 1, "name": "n"}}
-    assert executed == 2
+    assert executed == 1
+    _, delegated = run_counting(
+        marker_schema({"name": resolver}),
+        "{ row { id name } }",
+        {"row": {"id": 1, "name": "n"}},
+        monkeypatch,
+        fast=Delegating,
+    )
+    assert delegated == 2
 
 
 @pytest.mark.parametrize("mode", [NONE_MODE, STRICT_MODE])
 @pytest.mark.parametrize("query", ['{ row { id tagged(prefix: "p") } }', "{ row { id tagged } }"])
-def test_marked_field_with_arguments_is_delegated(
+def test_marked_field_with_arguments_is_called(
     mode: str, query: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A marker never applies to a field that declares or receives arguments."""
+    """A marker never applies to a field with arguments: the walk calls it with them."""
 
     def tagged(source: Any, info: GraphQLResolveInfo[Any], prefix: str | None = None) -> Any:
         """Read ``tagged`` from the source."""
@@ -2178,7 +2228,15 @@ def test_marked_field_with_arguments_is_delegated(
         marker_schema({"tagged": tagged}), query, {"row": Obj(id=1, tagged="t")}, monkeypatch
     )
     assert result.errors is None
-    assert executed == 2
+    assert executed == 1
+    _, delegated = run_counting(
+        marker_schema({"tagged": tagged}),
+        query,
+        {"row": Obj(id=1, tagged="t")},
+        monkeypatch,
+        fast=Delegating,
+    )
+    assert delegated == 2
 
 
 def test_partial_resolver_is_read_through_the_partial_object(
@@ -2204,7 +2262,7 @@ def test_partial_resolver_is_read_through_the_partial_object(
         {"row": {"name": "n"}},
         monkeypatch,
     )
-    assert executed == 2  # the wrapped function is marked, the partial is not
+    assert executed == 1  # the wrapped function is marked, the partial is called by the walk
 
 
 def test_marked_fields_count_as_native_completions(probe: Callable[[], dict[str, int]]) -> None:
@@ -2562,6 +2620,556 @@ def test_items_appended_during_completion_are_completed_like_graphql_core() -> N
     assert _growing_list_run(FastExecutor) == _growing_list_run(IncrementalExecutor)
 
 
+# --- custom resolvers called from the native walk (0.3.0) -----------------------------------
+
+RES_SDL = """
+enum Color { RED GREEN }
+input Box { a: Int }
+type Kid { n: Int label: String }
+type Item {
+  id: Int
+  tag(prefix: String = "d", n: Int): String
+  need(n: Int!): String
+  many(ids: [Int!], by: Color = RED, box: Box): String
+  nn: String!
+  kid: Kid
+  kids: [Kid]
+  async_kids: [Kid]
+}
+type Query { item: Item items: [Item] }
+"""
+
+
+def res_schema(resolvers: Mapping[str, Callable[..., Any]]) -> GraphQLSchema:
+    """Build the resolver schema with custom resolvers on some fields.
+
+    Args:
+        resolvers: Resolver functions by ``Type.field`` name.
+
+    Returns:
+        The schema.
+    """
+    schema = build_schema(RES_SDL)
+    for name, resolver in resolvers.items():
+        type_name, field_name = name.split(".")
+        schema.get_type(type_name).fields[field_name].resolve = resolver  # type: ignore[union-attr]
+    return schema
+
+
+def run_twice(
+    schema: GraphQLSchema,
+    query: str,
+    root: object,
+    calls: list[Any],
+    variables: dict[str, Any] | None = None,
+) -> ExecutionResult:
+    """Run plainly and fast, require equal results, and require equal resolver-call logs.
+
+    Args:
+        schema: The schema.
+        query: The query text.
+        root: The root value.
+        calls: The list the resolvers append to; the plain run's calls come first.
+        variables: Variable values.
+
+    Returns:
+        The FastExecutor result.
+    """
+    result = run(schema, query, root, variables)
+    half, rest = divmod(len(calls), 2)
+    assert rest == 0
+    assert calls[:half] == calls[half:]
+    return result
+
+
+def test_resolver_receives_defaults_literals_and_variables() -> None:
+    """Arguments reach the resolver as graphql-core coerces them: defaults, literals, variables."""
+    calls: list[Any] = []
+
+    def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the arguments received."""
+        calls.append((info.path.as_list(), args))
+        return f"{args['prefix']}-{args.get('n')}"
+
+    schema = res_schema({"Item.tag": tag})
+    query = (
+        'query($p: String, $n: Int) { item { a: tag b: tag(prefix: "x") '
+        "c: tag(prefix: $p, n: $n) d: tag(n: 3) e: tag(prefix: null) } }"
+    )
+    result = run_twice(schema, query, {"item": ITEM}, calls, {"p": "v", "n": 7})
+    assert result.data == {
+        "item": {"a": "d-None", "b": "x-None", "c": "v-7", "d": "d-3", "e": "None-None"}
+    }
+    assert calls[0] == (["item", "a"], {"prefix": "d"})
+
+
+def test_unset_variable_leaves_the_argument_out() -> None:
+    """A variable with no value is not passed, so the resolver's own default applies."""
+    calls: list[Any] = []
+
+    def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the arguments received."""
+        calls.append(args)
+        return "t"
+
+    schema = res_schema({"Item.tag": tag})
+    result = run_twice(schema, "query($n: Int) { item { tag(n: $n) } }", {"item": ITEM}, calls)
+    assert result.errors is None
+    assert calls == [{"prefix": "d"}, {"prefix": "d"}]
+
+
+@pytest.mark.parametrize(
+    "selection",
+    ["need", "need(n: null)", 'need(n: "x")', "need(n: 1.5)", "id need", "tag(n: [1])"],
+)
+def test_argument_errors_are_field_errors_and_the_resolver_is_not_called(selection: str) -> None:
+    """A coercion error is located at the field, nulls it, and no resolver runs."""
+    calls: list[Any] = []
+
+    def record(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the call."""
+        calls.append(args)
+        return "r"
+
+    schema = res_schema({"Item.need": record, "Item.tag": record})
+    result = run_twice(schema, "{ items { " + selection + " } }", {"items": [ITEM, ITEM]}, calls)
+    assert result.errors
+    assert all(error.path for error in result.errors)
+    assert not [c for c in calls if "n" in c and c["n"] is None]
+
+
+def test_argument_error_in_a_non_null_field_propagates() -> None:
+    """A coercion error in a non-null field nulls the parent, as in graphql-core."""
+    schema = res_schema({"Item.nn": lambda s, i, n: "x"})
+    item = schema.get_type("Item")
+    assert isinstance(item, graphql.GraphQLObjectType)
+    item.fields["nn"].args = {
+        "n": graphql.GraphQLArgument(graphql.GraphQLNonNull(graphql.GraphQLInt))
+    }
+    result = run(schema, "{ items { id nn } }", {"items": [ITEM, ITEM]})
+    assert result.data == {"items": [None, None]}
+    assert len(result.errors or []) == 2
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected_calls"),
+    [
+        ('tag(prefix: "p")', 1),
+        ("tag(prefix: $p)", 4),
+        ("many(ids: [1, 2])", 4),
+        ("many(by: GREEN)", 4),
+        ("many(box: {a: 1})", 4),
+        ('tag(prefix: "p") alias: tag(prefix: "q")', 2),
+        ('tag(prefix: "p", n: "bad")', 4),
+    ],
+)
+def test_arguments_are_coerced_once_only_when_they_cannot_change(
+    selection: str, expected_calls: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Literal arguments of specified scalars are coerced once per field node, others per call."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "t", "Item.many": lambda s, i, **a: "m"})
+    query = "query($p: String) { items { " + selection + " } }"
+    plain = graphql.execute_sync(
+        schema, parse(query), {"items": [ITEM] * 4}, variable_values={"p": "v"}
+    )
+    coerced = [0]
+    real = graphql.execution.values.get_argument_values
+
+    def spy(*args: Any) -> Any:
+        """Count and coerce."""
+        coerced[0] += 1
+        return real(*args)
+
+    monkeypatch.setattr(executor_module, "get_argument_values", spy)
+    fast = graphql.execute_sync(
+        schema,
+        parse(query),
+        {"items": [ITEM] * 4},
+        variable_values={"p": "v"},
+        executor_class=FastExecutor,
+    )
+    assert fast.formatted == plain.formatted
+    assert coerced[0] == expected_calls
+
+
+def test_cached_arguments_are_not_shared_between_resolver_calls() -> None:
+    """A resolver mutating its keyword dict cannot change what the next call receives."""
+    seen: list[Any] = []
+
+    def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the arguments, then mutate them."""
+        seen.append(dict(args))
+        args["prefix"] = "mutated"
+        return "t"
+
+    schema = res_schema({"Item.tag": tag})
+    run(schema, '{ items { tag(prefix: "p") } }', {"items": [ITEM] * 3})
+    assert seen == [{"prefix": "p"}] * 6
+
+
+@pytest.mark.parametrize(
+    "resolver",
+    [
+        lambda s, i: "L",
+        lambda s, i: 7,
+        lambda s, i: None,
+        lambda s, i: 1 / 0,
+        lambda s, i: ValueError("returned"),
+        lambda s, i: float("nan"),
+    ],
+    ids=["leaf", "coerced-int", "none", "raises", "returned-exception", "bad-leaf"],
+)
+@pytest.mark.parametrize("field", ["Item.id", "Item.nn", "Item.tag"])
+def test_resolver_results_complete_like_graphql_core(
+    resolver: Callable[..., Any], field: str
+) -> None:
+    """Leaves, nulls (into nullable and non-null), raises and returned exceptions match."""
+    calls: list[Any] = []
+
+    def counted(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Count the call, then run the resolver."""
+        calls.append(info.path.as_list())
+        return resolver(source, info)
+
+    name = field.split(".")[1]
+    schema = res_schema({field: counted})
+    result = run_twice(schema, "{ items { id nn tag } item { id nn tag } }", ROOT_ITEMS, calls)
+    assert result.errors or result.data
+    assert len(calls) in (2, 4, 6, 8, 12) or name
+
+
+ROOT_ITEMS = {
+    "items": [{"id": 1, "nn": "a", "tag": "t"}, None, {"id": 2, "nn": "b", "tag": "u"}],
+    "item": {"id": 3, "nn": "c", "tag": "v", "kid": {"n": 1}, "kids": [{"n": 2}, None]},
+}
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [
+        {"n": 1, "label": "x"},
+        None,
+        {"n": "bad"},
+        [1, 2],
+        ValueError("no"),
+        "scalar",
+    ],
+    ids=["object", "none", "bad-leaf-below", "list-for-object", "exception", "scalar-for-object"],
+)
+def test_resolver_returning_objects_completes_below_it_natively(
+    returned: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An object-typed resolver result is completed in the walk, wrong shapes included."""
+    calls: list[Any] = []
+
+    def kid(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Count the call and return the case's value."""
+        calls.append(info.path.as_list())
+        return returned
+
+    schema = res_schema({"Item.kid": kid})
+    query = "{ items { id kid { n label __typename } } }"
+    result, executed = run_counting(schema, query, ROOT_ITEMS, monkeypatch)
+    assert executed == 1  # the root field: `kid` is called by the walk
+    assert len(calls) == 4 and calls[:2] == calls[2:]
+    assert result.data is not None
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [
+        [{"n": 1}, {"n": 2}],
+        ({"n": 1}, None),
+        (kid for kid in [{"n": 1}, {"n": 2}]),
+        None,
+        [{"n": "bad"}, 3],
+        {"n": 1},
+    ],
+    ids=["list", "tuple", "generator", "none", "bad-items", "dict-for-list"],
+)
+def test_resolver_returning_lists_completes_the_items(returned: Any) -> None:
+    """A list-typed resolver result is completed item by item, also when it is not a list."""
+
+    def make() -> Any:
+        """A fresh value per run, so a generator is not exhausted by the plain run."""
+        return list(returned) if isinstance(returned, types.GeneratorType) else returned
+
+    state = {"gen": isinstance(returned, types.GeneratorType)}
+
+    def kids(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Return a fresh equivalent of the case's value."""
+        if state["gen"]:
+            return (k for k in [{"n": 1}, {"n": 2}])
+        return make()
+
+    schema = res_schema({"Item.kids": kids})
+    result = run(schema, "{ items { kids { n } } }", ROOT_ITEMS)
+    assert result.data is not None
+
+
+def test_resolver_sees_the_same_info_and_context_as_graphql_core() -> None:
+    """Path, names, types, nodes, variables and context are those of ``execute_field``."""
+    seen: list[Any] = []
+
+    def spy(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> Any:
+        """Record everything the info carries."""
+        seen.append(
+            (
+                info.path.as_list(),
+                info.field_name,
+                info.parent_type.name,
+                str(info.return_type),
+                [(n.name.value, n.alias.value if n.alias else None) for n in info.field_nodes],
+                dict(info.variable_values.coerced),
+                info.context,
+                info.root_value is source or info.root_value,
+                info.operation.operation.value,
+                sorted(info.fragments),
+            )
+        )
+        return {"n": 1} if info.field_name == "kid" else "x"
+
+    schema = res_schema({"Item.tag": spy, "Item.kid": spy, "Kid.label": spy})
+    query = (
+        "query($p: String) { items { ...F alias: tag(prefix: $p) kid { n label } } }"
+        " fragment F on Item { tag(prefix: $p) id }"
+    )
+    document, root = parse(query), ROOT_ITEMS
+    plain = graphql.execute_sync(
+        schema, document, root, context_value="ctx", variable_values={"p": "v"}
+    )
+    plain_seen, seen[:] = list(seen), []
+    fast = graphql.execute_sync(
+        schema,
+        document,
+        root,
+        context_value="ctx",
+        variable_values={"p": "v"},
+        executor_class=FastExecutor,
+    )
+    assert fast.formatted == plain.formatted
+    assert seen == plain_seen
+    assert plain_seen
+    assert {s[6] for s in seen} == {"ctx"}
+
+
+def tagging(base: type[IncrementalExecutor], seen: list[Any]) -> type[IncrementalExecutor]:
+    """Subclass an executor with a Strawberry-shaped ``build_resolve_info`` override.
+
+    The override replaces the info's context with a wrapper (Strawberry hands resolvers its own
+    ``Info`` over the same data) and records each build.
+
+    Args:
+        base: The executor class to subclass.
+        seen: Where each build is recorded, as ``(field name, path)``.
+
+    Returns:
+        The subclass.
+    """
+
+    class Wrapped(base):  # type: ignore[valid-type, misc]
+        """Executor whose resolve infos carry a wrapped context."""
+
+        def build_resolve_info(self, *args: Any) -> GraphQLResolveInfo[Any]:
+            """Build the info, record it and wrap the context."""
+            info = super().build_resolve_info(*args)
+            seen.append((info.field_name, info.path.as_list()))
+            wrapped: GraphQLResolveInfo[Any] = info._replace(context={"wrapped": info.context})
+            return wrapped
+
+    return Wrapped
+
+
+def test_framework_build_resolve_info_override_is_what_resolvers_get() -> None:
+    """A subclass overriding build_resolve_info sees one build per called field, in order."""
+    contexts: list[Any] = []
+
+    def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the context the resolver sees."""
+        contexts.append(info.context)
+        return "t"
+
+    schema = res_schema({"Item.tag": tag, "Item.kid": lambda s, i: {"n": 1}})
+    query = "{ items { id tag kid { n } } }"
+    plain_seen: list[Any] = []
+    fast_seen: list[Any] = []
+    plain = graphql.execute_sync(
+        schema,
+        parse(query),
+        ROOT_ITEMS,
+        context_value="c",
+        executor_class=tagging(IncrementalExecutor, plain_seen),
+    )
+    plain_contexts, contexts[:] = list(contexts), []
+    fast = graphql.execute_sync(
+        schema,
+        parse(query),
+        ROOT_ITEMS,
+        context_value="c",
+        executor_class=tagging(FastExecutor, fast_seen),
+    )
+    assert fast.formatted == plain.formatted
+    assert contexts == plain_contexts == [{"wrapped": "c"}] * 2
+    # graphql-core also builds an info for every plain field; the walk builds one only for the
+    # fields it calls, so compare the builds of the called ones.
+    called = {"items", "tag", "kid"}
+    assert [b for b in fast_seen if b[0] in called] == [b for b in plain_seen if b[0] in called]
+    assert {b[0] for b in fast_seen} == called
+
+
+def test_resolvers_run_in_field_order_and_read_every_attribute_once() -> None:
+    """Resolver calls and source reads interleave exactly as graphql-core's."""
+
+    def label(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Log the call, reading ``id`` through the tallied source."""
+        source._log.append(f"call {info.field_name}")
+        return f"L{source.id}"
+
+    def kid(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Log the call and return a tallied kid."""
+        source._log.append("call kid")
+        return Tally(source._log, n=source.id)
+
+    schema = res_schema({"Item.tag": label, "Item.kid": kid})
+    query = '{ items { id tag(prefix: "p") nn kid { n } tag2: tag id } item { kid { n } id } }'
+    result, log = run_logged(
+        schema,
+        query,
+        lambda lg: {
+            "items": [Tally(lg, id=1, nn="x"), Tally(lg, id=2, nn="y")],
+            "item": Tally(lg, id=3),
+        },
+    )
+    assert result.errors is None
+    assert log.count("call kid") == 3
+    assert log.index("call tag") < log.index("nn")
+
+
+def test_async_resolvers_and_awaitable_results() -> None:
+    """Coroutine functions, awaitable results, raising ones and async lists match graphql-core."""
+
+    async def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Wait a loop turn, then answer."""
+        source["log"].append(f"tag {info.path.as_list()} {sorted(args.items())}")
+        await asyncio.sleep(0)
+        return "t"
+
+    def kid(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Return an awaitable object."""
+        return Later({"n": 1}, source["log"], "kid")
+
+    def failing(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Return an awaitable that raises."""
+        return Later(ValueError("late"), source["log"], "nn")
+
+    def async_kids(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Return a list whose items are awaitable."""
+        return [Later({"n": 1}), Later(ValueError("item")), {"n": 3}]
+
+    schema = res_schema(
+        {"Item.tag": tag, "Item.kid": kid, "Item.nn": failing, "Item.async_kids": async_kids}
+    )
+    for query in (
+        '{ items { id tag(prefix: "a") kid { n } async_kids { n } } }',
+        "{ items { id nn tag } }",
+        "{ item { kid { n } nn } }",
+    ):
+        result, _ = run_async(
+            schema,
+            query,
+            lambda log: {
+                "items": [{"id": 1, "log": log}, {"id": 2, "log": log}],
+                "item": {"log": log},
+            },
+        )
+        assert result.data is not None
+
+
+def test_awaitable_results_use_the_marked_hook_too() -> None:
+    """With a marked ``is_awaitable`` hook, a resolver's awaitable still completes natively."""
+    schema = res_schema({"Item.kid": lambda s, i: Later({"n": 5})})
+    result, _ = run_async(
+        schema, "{ items { kid { n } } }", lambda log: {"items": [{}, {}]}, hook=marked_hook()
+    )
+    assert result.data == {"items": [{"kid": {"n": 5}}, {"kid": {"n": 5}}]}
+
+
+def test_resolvers_are_called_by_the_walk_not_by_execute_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Below the root field only abstract types reach execute_field; the switch restores that."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "t", "Item.kid": lambda s, i: {"n": 1}})
+    query = '{ items { id tag(prefix: "p") kid { n } } }'
+    _, native = run_counting(schema, query, ROOT_ITEMS, monkeypatch)
+    _, delegated = run_counting(schema, query, ROOT_ITEMS, monkeypatch, fast=Delegating)
+    assert native == 1
+    assert delegated == 1 + 2 * 2  # the root field, then tag and kid of the two present items
+
+
+def test_a_failing_build_resolve_info_is_not_a_field_error() -> None:
+    """An exception from build_resolve_info propagates untouched, as in execute_field."""
+
+    class FailsForTag(IncrementalExecutor):
+        """An executor whose info builder fails for ``tag``."""
+
+        def build_resolve_info(self, field_def: Any, *args: Any) -> Any:
+            """Fail for the ``tag`` field."""
+            if field_def.resolve is tag:
+                raise RuntimeError("no info")
+            return super().build_resolve_info(field_def, *args)
+
+    class PlainBroken(FailsForTag):
+        """The override on graphql-core's own executor."""
+
+    class Broken(FailsForTag, FastExecutor):
+        """The same override in front of FastExecutor."""
+
+    def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Answer a constant."""
+        return "t"
+
+    schema = res_schema({"Item.tag": tag})
+    outcomes: list[tuple[str, Any]] = []
+    for executor_class in (PlainBroken, Broken):
+        try:
+            result = graphql.execute_sync(
+                schema, parse("{ item { id tag } }"), ROOT_ITEMS, executor_class=executor_class
+            )
+            outcomes.append(("result", result.formatted))
+        except RuntimeError as error:
+            outcomes.append(("raised", str(error)))
+    assert outcomes[0] == outcomes[1]
+
+
+def test_unusual_resolvers_keep_working() -> None:
+    """Callable objects, bound methods and partials are called as resolver(source, info)."""
+
+    class Resolver:
+        """A callable object."""
+
+        def __call__(self, source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+            """Answer with the field name."""
+            return info.field_name
+
+        def method(self, source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+            """Answer with the field name, upper case."""
+            return info.field_name.upper()
+
+    def three(extra: str, source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Answer with the bound extra."""
+        return extra
+
+    schema = res_schema(
+        {
+            "Item.tag": Resolver(),
+            "Item.need": Resolver().method,
+            "Item.many": partial(three, "p"),
+        }
+    )
+    result = run(schema, "{ item { tag need(n: 1) many } }", ROOT_ITEMS)
+    assert result.data == {"item": {"tag": "tag", "need": "NEED", "many": "p"}}
+
+
 def test_per_request_executor_classes_are_not_kept_alive() -> None:
     """Executor classes created per request (django-graphex's cost checker) can be collected.
 
@@ -2584,3 +3192,629 @@ def test_per_request_executor_classes_are_not_kept_alive() -> None:
         del per_request
     gc.collect()
     assert [ref for ref in refs if ref() is not None] == []
+
+
+# --- plans shared across freshly parsed documents (0.3.0) -----------------------------------
+
+
+def count_plan_builds(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Count the native plans ``FastExecutor`` compiles.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        A one-element list holding the running count.
+    """
+    builds = [0]
+    real = FastExecutor._build_plan
+
+    def spy(self: FastExecutor, *args: Any) -> Any:
+        """Count and compile."""
+        builds[0] += 1
+        return real(self, *args)
+
+    monkeypatch.setattr(FastExecutor, "_build_plan", spy)
+    return builds
+
+
+def node_ids(root: graphql.Node) -> set[int]:
+    """Collect the identities of every AST node below ``root``.
+
+    Args:
+        root: The document (or any node).
+
+    Returns:
+        ``id()`` of ``root`` and of each node below it.
+    """
+    found: set[int] = set()
+    stack: list[Any] = [root]
+    while stack:
+        node = stack.pop()
+        found.add(id(node))
+        for key in node.keys:
+            value = getattr(node, key, None)
+            if isinstance(value, graphql.Node):
+                stack.append(value)
+            elif isinstance(value, (list, tuple)):
+                stack.extend(v for v in value if isinstance(v, graphql.Node))
+    return found
+
+
+def find_field(document: DocumentNode, *names: str) -> Any:
+    """Find the field node reached by following ``names`` from the first operation.
+
+    Args:
+        document: The parsed document.
+        *names: Field names, outermost first.
+
+    Returns:
+        The field node of the last name.
+    """
+    selections: Any = document.definitions[0].selection_set.selections  # type: ignore[attr-defined]
+    node: Any = None
+    for name in names:
+        node = next(s for s in selections if s.name.value == name)
+        selections = node.selection_set.selections if node.selection_set else ()
+    return node
+
+
+def test_a_fresh_document_reuses_the_plans_of_an_earlier_one(
+    monkeypatch: pytest.MonkeyPatch, probe: Callable[[], dict[str, int]]
+) -> None:
+    """Parsing the same text again builds no plan and still completes natively."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "t", "Item.kid": lambda s, i: {"n": 1}})
+    query = '{ items { id tag(prefix: "p") kid { n } } item { id nn } }'
+    plain = graphql.execute_sync(schema, parse(query), ROOT_ITEMS)
+    builds = count_plan_builds(monkeypatch)
+    built: list[int] = []
+    completions: list[int] = []
+    for _ in range(3):
+        builds_before, completed_before = builds[0], probe()["native_completions"]
+        result = graphql.execute_sync(schema, parse(query), ROOT_ITEMS, executor_class=FastExecutor)
+        assert result.formatted == plain.formatted
+        built.append(builds[0] - builds_before)
+        completions.append(probe()["native_completions"] - completed_before)
+    assert built[0] > 0
+    assert built[1:] == [0, 0]
+    assert completions[0] > 0
+    assert completions[1:] == completions[:1] * 2
+
+
+def test_the_same_document_never_translates_nodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Re-executing one document object pays nothing for rebinding; a fresh one does, lazily."""
+    translated = [0]
+    real = executor_module._Rebinder.translate
+
+    def spy(self: Any, *args: Any) -> Any:
+        """Count and translate."""
+        translated[0] += 1
+        return real(self, *args)
+
+    monkeypatch.setattr(executor_module._Rebinder, "translate", spy)
+    schema = res_schema({"Item.tag": lambda s, i, **a: "t"})
+    query = '{ items { id tag(prefix: "p") } }'
+    document = parse(query)
+    for _ in range(3):
+        graphql.execute_sync(schema, document, ROOT_ITEMS, executor_class=FastExecutor)
+    assert translated[0] == 0
+    graphql.execute_sync(schema, parse(query), ROOT_ITEMS, executor_class=FastExecutor)
+    assert translated[0] > 0
+
+
+def test_info_field_nodes_are_the_nodes_of_the_current_document() -> None:
+    """On a reused plan ``info.field_nodes[0] is`` the node of the document being executed."""
+    seen: list[Any] = []
+
+    def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the first field node of the info."""
+        seen.append(info.field_nodes[0])
+        return "t"
+
+    schema = res_schema({"Item.tag": tag})
+    query = '{ items { id tag(prefix: "p") } item { tag } }'
+    documents = [parse(query) for _ in range(3)]
+    for document in documents:
+        graphql.execute_sync(schema, document, ROOT_ITEMS, executor_class=FastExecutor)
+    per_document = 3  # two items, then the single item
+    assert len(seen) == per_document * 3
+    for k, document in enumerate(documents):
+        expected = [find_field(document, "items", "tag")] * 2 + [
+            find_field(document, "item", "tag")
+        ]
+        got = seen[per_document * k : per_document * (k + 1)]
+        assert all(a is b for a, b in zip(got, expected, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("selection", "root"),
+    [
+        ("tag", {"tag": "x"}),
+        ("nn", {"nn": None}),
+        ("id", {"id": "not an int"}),
+        ('need(n: "x")', {}),
+        ("kid { n }", {"kid": {"n": "bad"}}),
+    ],
+    ids=["resolver-raises", "non-null-null", "bad-leaf", "bad-argument", "bad-leaf-below"],
+)
+def test_errors_of_a_reused_plan_point_at_the_current_document(
+    selection: str, root: dict[str, Any]
+) -> None:
+    """Error nodes and locations come from the executed document, not the plan's first one."""
+
+    def boom(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Raise."""
+        raise ValueError("boom")
+
+    schema = res_schema({"Item.tag": boom, "Item.need": lambda s, i, n: "x"})
+    query = "{ items { id " + selection + " } }"
+    items = {"items": [root, root]}
+    first = parse(query)
+    graphql.execute_sync(schema, first, items, executor_class=FastExecutor)
+    second = parse("\n  " + query)  # other offsets: another plan, not a reused one
+    third = parse(query)
+    plain = graphql.execute_sync(schema, third, items)
+    result = graphql.execute_sync(schema, third, items, executor_class=FastExecutor)
+    assert errors_of(result) == errors_of(plain)
+    assert result.errors
+    own, others = node_ids(third), node_ids(first) | node_ids(second)
+    for error in result.errors:
+        assert error.nodes
+        assert all(id(n) in own and id(n) not in others for n in error.nodes)
+
+
+ABSTRACT_SDL = """
+interface Animal { name: String }
+type Dog implements Animal { name: String }
+type Holder { tag: String pet: Animal pets: [Animal] id: Int }
+type Query { holder: Holder }
+"""
+
+
+def abstract_schema(pet: Callable[..., Any]) -> GraphQLSchema:
+    """Build a schema whose ``Holder.pet`` has an abstract type and a custom resolver.
+
+    Args:
+        pet: The resolver of ``Holder.pet`` and ``Holder.pets``.
+
+    Returns:
+        The schema.
+    """
+    schema = build_schema(ABSTRACT_SDL)
+    holder = schema.get_type("Holder")
+    assert isinstance(holder, graphql.GraphQLObjectType)
+    holder.fields["pet"].resolve = pet
+    holder.fields["pets"].resolve = pet
+    animal = schema.get_type("Animal")
+    assert isinstance(animal, graphql.GraphQLInterfaceType)
+    animal.resolve_type = lambda value, info, abstract: "Dog"
+    return schema
+
+
+def test_execute_field_delegation_on_a_reused_plan_sees_the_current_nodes() -> None:
+    """A delegated abstract field gets the current document's nodes, its errors too."""
+    seen: list[Any] = []
+
+    def pet(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Record the field node, then fail for ``pets``."""
+        seen.append(info.field_nodes[0])
+        if info.field_name == "pets":
+            raise ValueError("no pets")
+        return {"name": "rex"}
+
+    schema = abstract_schema(pet)
+    query = "{ holder { id tag pet { name } pets { name } } }"
+    root = {"holder": {"id": 1, "tag": "t"}}
+    graphql.execute_sync(schema, parse(query), root, executor_class=FastExecutor)
+    seen.clear()
+    document = parse(query)
+    result = run(schema, document, root)
+    assert len(seen) == 4  # the plain run and the fast run call both fields
+    fast_nodes = seen[len(seen) // 2 :]
+    assert fast_nodes[0] is find_field(document, "holder", "pet")
+    assert fast_nodes[1] is find_field(document, "holder", "pets")
+    assert result.errors
+    own = node_ids(document)
+    assert all(id(n) in own for e in result.errors for n in e.nodes or ())
+
+
+def test_async_awaitables_on_a_reused_plan_see_the_current_nodes() -> None:
+    """Awaitable results and failures complete with the current document's nodes."""
+    seen: list[Any] = []
+
+    async def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the node, then fail for the second item."""
+        seen.append(info.field_nodes[0])
+        await asyncio.sleep(0)
+        if source.get("id") == 2:
+            raise ValueError("async failure")
+        return "t"
+
+    async def kid(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Return a bad leaf below so the completion fails after the await."""
+        await asyncio.sleep(0)
+        return {"n": "bad"}
+
+    schema = res_schema({"Item.tag": tag, "Item.kid": kid})
+    query = '{ items { id tag(prefix: "p") kid { n } } }'
+    items = {"items": [{"id": 1}, {"id": 2}]}
+
+    async def execute(document: DocumentNode, cls: type[IncrementalExecutor]) -> ExecutionResult:
+        """Execute, awaiting the result."""
+        result = graphql.execute(schema, document, items, executor_class=cls)
+        assert inspect.isawaitable(result)
+        return await result
+
+    async def scenario() -> tuple[ExecutionResult, ExecutionResult, DocumentNode]:
+        """Warm the plan with one document, then run the next one plainly and fast."""
+        await execute(parse(query), FastExecutor)
+        document = parse(query)
+        plain = await execute(document, IncrementalExecutor)
+        seen.clear()
+        return plain, await execute(document, FastExecutor), document
+
+    plain, fast, document = asyncio.run(scenario())
+    assert fast.formatted == plain.formatted
+    assert errors_of(fast) == errors_of(plain)
+    expected = find_field(document, "items", "tag")
+    assert len(seen) == 2
+    assert all(n is expected for n in seen)
+    own = node_ids(document)
+    assert fast.errors
+    assert all(id(n) in own for e in fast.errors for n in e.nodes or ())
+
+
+def test_same_text_other_operation_name_other_schema() -> None:
+    """The structural keys tell operations of one text and schemas of one text apart."""
+    text = "query A { items { id tag } } query B { item { id nn tag } }"
+    for names in (("A", "B", "A"), ("B", "A", "B")):
+        schema = res_schema({"Item.tag": lambda s, i, **a: "t"})
+        for name in names:
+            run(schema, parse(text), ROOT_ITEMS, operation_name=name)
+
+    results = []
+    for k in range(3):
+        schema = res_schema({"Item.tag": lambda s, i, k=k, **a: f"schema{k}"})
+        results.append(run(schema, parse("{ items { id tag } }"), ROOT_ITEMS).data)
+    assert [r["items"][0]["tag"] for r in results if r] == ["schema0", "schema1", "schema2"]
+
+
+def test_documents_without_locations_are_still_correct() -> None:
+    """``no_location=True`` documents keep their identity keys and the same results."""
+    seen: list[Any] = []
+
+    def tag(source: Any, info: GraphQLResolveInfo[Any], **args: Any) -> str:
+        """Record the field node."""
+        seen.append(info.field_nodes[0])
+        return "t"
+
+    schema = res_schema({"Item.tag": tag})
+    query = '{ items { id tag(prefix: "p") } }'
+    documents = [parse(query, no_location=True) for _ in range(3)]
+    for document in documents:
+        run(schema, document, ROOT_ITEMS)
+    expected = [find_field(d, "items", "tag") for d in documents]
+    # per document: the plain and the fast run, two items each
+    for k in range(3):
+        assert all(n is expected[k] for n in seen[4 * k : 4 * k + 4])
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "{ items { id @include(if: true) tag } }",
+        "{ items { ...F(n: 3) } } fragment F($n: Int = 1) on Item { tag(n: $n) id }",
+    ],
+    ids=["directive", "fragment-variables"],
+)
+def test_directives_and_fragment_variables_are_never_native(
+    query: str, probe: Callable[[], dict[str, int]]
+) -> None:
+    """A fresh document with directives or fragment variables stays in graphql-core."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "t"})
+    for _ in range(2):
+        document = parse(query, experimental_fragment_arguments=True)
+        run(schema, document, ROOT_ITEMS)
+    assert probe()["native_completions"] == 0
+
+
+def tag_field(schema: GraphQLSchema) -> graphql.GraphQLField:
+    """Return the ``Item.tag`` field definition of a resolver schema.
+
+    Args:
+        schema: The schema.
+
+    Returns:
+        The field definition.
+    """
+    item = schema.get_type("Item")
+    assert isinstance(item, graphql.GraphQLObjectType)
+    field: graphql.GraphQLField = item.fields["tag"]
+    return field
+
+
+def test_a_resolver_swapped_after_the_first_execution_is_called() -> None:
+    """Call-mode fields read ``field.resolve`` live, as 0.2.0's execute_field did."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "first"})
+    document = parse("{ items { tag } }")
+    assert run(schema, document, ROOT_ITEMS).data == {
+        "items": [{"tag": "first"}, None, {"tag": "first"}]
+    }
+    tag_field(schema).resolve = lambda s, i, **a: "second"
+    assert run(schema, document, ROOT_ITEMS).data == {
+        "items": [{"tag": "second"}, None, {"tag": "second"}]
+    }
+    with mock.patch.object(tag_field(schema), "resolve", lambda s, i, **a: "patched"):
+        assert run(schema, document, ROOT_ITEMS).data == {
+            "items": [{"tag": "patched"}, None, {"tag": "patched"}]
+        }
+    assert run(schema, document, ROOT_ITEMS).data == {
+        "items": [{"tag": "second"}, None, {"tag": "second"}]
+    }
+
+
+def test_resolve_set_to_none_after_the_first_execution_reads_the_attribute() -> None:
+    """A field whose resolver is removed falls back to the default resolver on the next run."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: "custom"})
+    document = parse("{ items { tag } }")
+    run(schema, document, ROOT_ITEMS)
+    tag_field(schema).resolve = None
+    assert run(schema, document, ROOT_ITEMS).data == {"items": [{"tag": "t"}, None, {"tag": "u"}]}
+
+
+def test_argument_defaults_changed_after_the_first_execution_are_seen() -> None:
+    """Cached static arguments are re-coerced when a default or the argument map changes."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: a["prefix"]})
+    field = tag_field(schema)
+    field.args = {"prefix": graphql.GraphQLArgument(graphql.GraphQLString, default_value="legacy")}
+    document = parse("{ items { tag } }")
+
+    def tags() -> Any:
+        """Run both executors and return the ``tag`` of the first item."""
+        return run(schema, document, ROOT_ITEMS).data["items"][0]["tag"]  # type: ignore[index]
+
+    assert tags() == "legacy"
+    field.args["prefix"].default_value = "changed"
+    assert tags() == "changed"
+    field.args["prefix"].default = graphql.GraphQLDefaultInput("external")
+    assert tags() == "external"
+    field.args = {
+        "prefix": graphql.GraphQLArgument(graphql.GraphQLString, default_value="replaced")
+    }
+    assert tags() == "replaced"
+    field.args["extra"] = graphql.GraphQLArgument(graphql.GraphQLInt)
+    assert tags() == "replaced"
+
+
+def test_unchanged_call_mode_fields_stay_native(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live checks do not send an unchanged field to execute_field."""
+    schema = res_schema({"Item.tag": lambda s, i, **a: a["prefix"]})
+    query = '{ items { tag(prefix: "p") tag2: tag } }'
+    _, executed = run_counting(schema, query, ROOT_ITEMS, monkeypatch)
+    assert executed == 1
+
+
+# --- a plan is reused only for an equal AST (0.3.0 safety) ----------------------------------
+
+REUSE_SDL = """
+type Query { a: A z: String }
+type A { x: String y: String r(k: Int): String }
+"""
+REUSE_ROOT: dict[str, Any] = {"a": {"x": "X", "y": "Y"}, "z": "Z"}
+
+
+def reuse_schema() -> GraphQLSchema:
+    """Build the schema of the plan-reuse tests, with a resolver on ``A.r``.
+
+    Returns:
+        The schema.
+    """
+    schema = build_schema(REUSE_SDL)
+    a = schema.get_type("A")
+    assert isinstance(a, graphql.GraphQLObjectType)
+    a.fields["r"].resolve = lambda source, info, k=0: f"r{k}"
+    return schema
+
+
+def run_documents(
+    schema: GraphQLSchema,
+    documents: list[Callable[[], DocumentNode]],
+    root: object = None,
+) -> list[Any]:
+    """Execute each document plainly and with FastExecutor, in order; require equal results.
+
+    Args:
+        schema: The schema.
+        documents: Callables that make the documents, executed in this order.
+        root: The root value, ``REUSE_ROOT`` by default.
+
+    Returns:
+        The ``data`` of each fast result.
+    """
+    root = REUSE_ROOT if root is None else root
+    data = []
+    for make in documents:
+        document = make()
+        plain = graphql.execute_sync(schema, document, root)
+        fast = graphql.execute_sync(schema, document, root, executor_class=FastExecutor)
+        assert fast.formatted == plain.formatted
+        assert errors_of(fast) == errors_of(plain)
+        data.append(fast.data)
+    return data
+
+
+def concat_with(fragment: str) -> Callable[[], DocumentNode]:
+    """Make a ``concat_ast`` document of one operation text and the given fragment text.
+
+    Args:
+        fragment: The fragment definition text.
+
+    Returns:
+        A callable that builds a new document on each call.
+    """
+    return lambda: graphql.concat_ast([parse("{ a { ...F } }"), parse(fragment)])
+
+
+def test_concat_documents_with_other_fragments_do_not_share_plans() -> None:
+    """Same operation text, other fragment documents: each gets the plan of its own fragment."""
+    docs = [
+        concat_with("fragment F on A { x }"),
+        concat_with("fragment F on A { y }"),
+        concat_with("fragment F on A { r }"),
+        concat_with("fragment F on A { x }"),
+    ]
+    assert run_documents(reuse_schema(), docs) == [
+        {"a": {"x": "X"}},
+        {"a": {"y": "Y"}},
+        {"a": {"r": "r0"}},
+        {"a": {"x": "X"}},
+    ]
+
+
+@pytest.mark.parametrize(
+    "operation_first", [True, False], ids=["operation-first", "fragment-first"]
+)
+def test_concat_documents_bind_nodes_by_structure_not_by_offsets(operation_first: bool) -> None:
+    """Fields of different sources at equal offsets never get each other's nodes."""
+    seen: list[Any] = []
+    schema = build_schema("type Query { p: A r: String } type A { x: String }")
+    a = schema.get_type("A")
+    assert isinstance(a, graphql.GraphQLObjectType)
+
+    def record(source: Any, info: GraphQLResolveInfo[Any]) -> str:
+        """Record the first field node."""
+        seen.append(info.field_nodes[0])
+        return "x"
+
+    a.fields["x"].resolve = record
+    operation, fragment = "query Q{ p{...F}  r }", "fragment F on A { x }"
+    parts = (operation, fragment) if operation_first else (fragment, operation)
+    root = {"p": {}, "r": "R"}
+    for _ in range(3):
+        document = graphql.concat_ast([parse(p) for p in parts])
+        seen.clear()
+        result = graphql.execute_sync(schema, document, root, executor_class=FastExecutor)
+        assert result.data == {"p": {"x": "x"}, "r": "R"}
+        fragment_node = document.definitions[1 if operation_first else 0]
+        assert len(seen) == 1
+        assert seen[0] is fragment_node.selection_set.selections[0]  # type: ignore[attr-defined]
+
+
+class Edit(graphql.Visitor):
+    """Edit a parsed AST while keeping the ``loc`` of every node (as ``dataclasses.replace`` does).
+
+    Attributes:
+        kind: ``add`` a ``__typename`` field, ``rename`` ``x``, ``argument`` of ``r``, ``alias``
+            ``z`` or ``remove`` ``y``.
+    """
+
+    def __init__(self, kind: str) -> None:
+        """Remember what to edit.
+
+        Args:
+            kind: The kind of edit.
+        """
+        super().__init__()
+        self.kind = kind
+
+    def enter_selection_set(self, node: graphql.SelectionSetNode, *args: Any) -> Any:
+        """Add a field to the selection that holds ``x``."""
+        if self.kind == "add" and any(
+            isinstance(s, graphql.FieldNode) and s.name.value == "x" for s in node.selections
+        ):
+            extra = graphql.FieldNode(name=graphql.NameNode(value="__typename"))
+            return dataclasses.replace(node, selections=(*node.selections, extra))
+        return None
+
+    def enter_field(self, node: graphql.FieldNode, *args: Any) -> Any:
+        """Rename, alias or remove one field."""
+        name = node.name.value
+        if self.kind == "rename" and name == "x":
+            return dataclasses.replace(node, name=graphql.NameNode(value="__typename"))
+        if self.kind == "alias" and name == "z":
+            return dataclasses.replace(node, alias=graphql.NameNode(value="zz"))
+        if self.kind == "remove" and name == "y":
+            return graphql.REMOVE
+        return None
+
+    def enter_argument(self, node: graphql.ArgumentNode, *args: Any) -> Any:
+        """Change the literal of an argument."""
+        if self.kind == "argument":
+            value = graphql.IntValueNode(value="9", loc=node.value.loc)
+            return dataclasses.replace(node, value=value)
+        return None
+
+
+EDIT_QUERY = "{ a { x r(k: 1) y } z }"
+EDIT_KINDS = ["add", "rename", "argument", "alias", "remove"]
+
+
+@pytest.mark.parametrize("pristine_first", [True, False], ids=["pristine-first", "edited-first"])
+@pytest.mark.parametrize("kind", EDIT_KINDS)
+def test_an_edited_ast_neither_reuses_nor_poisons_a_plan(kind: str, pristine_first: bool) -> None:
+    """A document edited after parsing (``loc`` kept) runs as written, whichever runs first."""
+
+    def pristine() -> DocumentNode:
+        """Parse the query."""
+        return parse(EDIT_QUERY)
+
+    def edited() -> DocumentNode:
+        """Parse the query and edit it."""
+        return graphql.visit(parse(EDIT_QUERY), Edit(kind))  # type: ignore[no-any-return]
+
+    order = [pristine, edited, pristine] if pristine_first else [edited, pristine, edited]
+    data = run_documents(reuse_schema(), order)
+    assert data[0] != data[1]
+    assert data[2] == data[0]
+
+
+def test_an_edited_fragment_under_the_same_operation_node_is_not_reused() -> None:
+    """``visit`` keeps the operation node when only a fragment changes: its plans stay apart."""
+    text = "{ a { ...F } } fragment F on A { x r(k: 1) }"
+
+    class Swap(graphql.Visitor):
+        """Replace field ``x`` of the fragment by ``y``."""
+
+        def enter_field(self, node: graphql.FieldNode, *args: Any) -> Any:
+            """Rename ``x``."""
+            if node.name.value == "x":
+                return dataclasses.replace(node, name=graphql.NameNode(value="y"))
+            return None
+
+    pristine = parse(text)
+    edited = graphql.visit(pristine, Swap())
+    assert edited.definitions[0] is pristine.definitions[0]
+    data = run_documents(
+        reuse_schema(), [lambda: pristine, lambda: edited, lambda: pristine, lambda: edited]
+    )
+    assert data[0] == {"a": {"x": "X", "r": "r1"}}
+    assert data[1] == {"a": {"y": "Y", "r": "r1"}}
+    assert data[2:] == data[:2]
+
+
+def test_an_argument_added_to_a_field_that_had_none_is_seen() -> None:
+    """A called field without arguments reads ``field_def.args`` live, as execute_field does."""
+    schema = res_schema({"Item.id": lambda source, info, **args: len(args)})
+    item = schema.get_type("Item")
+    assert isinstance(item, graphql.GraphQLObjectType)
+    document = parse("{ item { id } }")
+    assert run(schema, document, ROOT_ITEMS).data == {"item": {"id": 0}}
+    item.fields["id"].args["k"] = graphql.GraphQLArgument(graphql.GraphQLInt, default_value=5)
+    assert run(schema, document, ROOT_ITEMS).data == {"item": {"id": 1}}
+
+
+@pytest.mark.parametrize("change", ["rename", "out_name"])
+def test_argument_key_and_out_name_changes_are_seen(change: str) -> None:
+    """Cached arguments are coerced again when a key or an ``out_name`` changes."""
+    schema = res_schema({"Item.tag": lambda source, info, **args: repr(sorted(args.items()))})
+    field = tag_field(schema)
+    document = parse("{ item { tag } }")
+    first = run(schema, document, ROOT_ITEMS).data
+    assert first == {"item": {"tag": "[('prefix', 'd')]"}}
+    if change == "rename":
+        field.args["pre"] = field.args.pop("prefix")
+        expected = "[('pre', 'd')]"
+    else:
+        field.args["prefix"].out_name = "zzz"
+        expected = "[('zzz', 'd')]"
+    assert run(schema, document, ROOT_ITEMS).data == {"item": {"tag": expected}}

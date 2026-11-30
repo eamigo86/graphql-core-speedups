@@ -18,6 +18,21 @@ runs (see [the rule](index.md#the-rule-what-the-native-path-needs)).
 The recipes below call `graphql_sync` with `executor_class=FastExecutor`. In every row where the native path
 was **not** reached, `FastExecutor` was still accepted and the response was identical to plain execution.
 
+!!! info "0.3.0 (unreleased): measured gain"
+    Timed with and without `FastExecutor`, interleaved, through each framework's test client, large =
+    5,000 persons ([0.3.0 results](../v0.3/results.md)); the native path applies in every row:
+
+    | Framework | Entry point | Large | Small |
+    |-----------|-------------|------:|------:|
+    | Django 6.1.3 | sync view + `graphql_sync` | 10.281× | 1.042× |
+    | Django 6.1.3 | async view + `graphql` | 8.331× | 1.045× |
+    | FastAPI 0.165.0 | `def` + `graphql_sync` | 11.751× | 1.018× |
+    | FastAPI 0.165.0 | `async def` + `graphql` | 9.527× | 1.030× |
+    | Litestar 2.25.0 | sync + `sync_to_thread` | 14.415× | 1.015× |
+    | Litestar 2.25.0 | async + `graphql` | 10.784× | 1.035× |
+
+    Small queries gain little because parsing and validation dominate; async gains less than sync.
+
 !!! note "Library versions"
     Observed with Django 6.1.3, FastAPI 0.165.0 (Starlette 1.10.0), Litestar 2.25.0, graphql-core 3.3.2 and
     graphql-core-speedups 0.1.0 (released) and 0.2.0 (a build of the `feat/framework-reach` branch,
@@ -106,7 +121,7 @@ A synchronous view is all it takes:
     ]
     ```
 
-    No native path with django-graphex 4.4.0 (also with 0.2.0, which needs markers it does not have). The full
+    No native path with django-graphex 4.4.0 (also with 0.2.0 and 0.3.0, which need markers it does not have; 0.995× large). The full
     story, including the settings and the checks, is in [django-graphex](django-graphex.md).
 
 ### Async views

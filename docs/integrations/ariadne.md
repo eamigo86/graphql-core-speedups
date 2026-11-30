@@ -71,6 +71,17 @@ Versions: ariadne 1.1.1, graphql-core 3.3.2, graphql-core-speedups 0.1.0 (releas
 `feat/framework-reach` branch, unreleased). The v0.1 probe output is in
 `bench/results/v0.1/frameworks/ariadne.txt`, the 0.2.0 one in `bench/results/v0.2/frameworks/ariadne.txt`.
 
+**0.3.0 measurement (unreleased).** Ariadne 1.1.1, timed with and without `FastExecutor`, interleaved, large =
+5,000 persons ([0.3.0 results](../v0.3/results.md)); `execute_field` 95,001 → 1 on large:
+
+| Entry point | Large | Small | Mixed |
+|-------------|------:|------:|------:|
+| `graphql_sync` | 17.004× | 1.054× | 8.696× |
+| `graphql` (async) | 11.878× | 1.055× | 7.354× |
+
+Small queries gain little because parsing and validation dominate (615.218 µs without `FastExecutor`). With
+0.3.0, custom resolvers on `Person.name` and `Pet.name` (`mixed`) stay in the native walk.
+
 !!! tip "Keep fields on the default resolver"
     The speed-up depends on how much of the response avoids custom resolvers. A resolver on `Query.people`
     costs one Python call; a resolver on every field leaves nothing for Rust. See the mixed case in
