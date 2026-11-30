@@ -3792,6 +3792,17 @@ def test_an_edited_fragment_under_the_same_operation_node_is_not_reused() -> Non
     assert data[2:] == data[:2]
 
 
+def test_fresh_parses_of_the_same_text_do_not_grow_the_plan_caches() -> None:
+    """Every request parses again: the caches keep the first request's entries, nothing more."""
+    case = small_query.build_fresh()
+    case.check(case.execute(FastExecutor))
+    caches = (executor_module._static_cache, executor_module._plan_analysis)
+    sizes = [len(c) for c in (*caches, executor_module._global_plans)]
+    for _ in range(50):
+        case.check(case.execute(FastExecutor))
+    assert [len(c) for c in (*caches, executor_module._global_plans)] == sizes
+
+
 def test_an_argument_added_to_a_field_that_had_none_is_seen() -> None:
     """A called field without arguments reads ``field_def.args`` live, as execute_field does."""
     schema = res_schema({"Item.id": lambda source, info, **args: len(args)})
