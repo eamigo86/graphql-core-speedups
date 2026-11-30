@@ -97,6 +97,7 @@ nav:
     - Web frameworks: integrations/web-frameworks.md
   - Benchmarks:
     - Overview: benchmarks.md
+    - Schema and data: benchmarks/schema.md
     - v0.1 results: v0.1/results.md
   - API Reference:
     - FastExecutor: api/fast-executor.md
