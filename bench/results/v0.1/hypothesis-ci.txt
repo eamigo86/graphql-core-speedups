@@ -2,19 +2,19 @@
 ============================ Hypothesis Statistics =============================
 tests/test_differential.py::test_fast_matches_plain:
 
-  - during generate phase (7.74 seconds):
-    - Typical runtimes: ~ 0-6 ms, of which ~ 0-4 ms in data generation
-    - 2000 passing, 0 failing, and 279 invalid test cases
+  - during generate phase (6.67 seconds):
+    - Typical runtimes: ~ 0-5 ms, of which ~ 0-4 ms in data generation
+    - 2000 passing, 0 failing, and 275 invalid test cases
     - Events:
-      * 61.52%, native-complete
-      * 35.41%, native-no-propagation
-      * 21.37%, fallback-only
-      * 16.81%, native-with-errors
-      * 12.37%, native-no-propagation-with-errors
-      * 4.87%, native-partial
-      * 3.91%, native-error-propagated
+      * 60.92%, native-complete
+      * 40.09%, native-no-propagation
+      * 23.60%, fallback-only
+      * 11.69%, native-with-errors
+      * 8.44%, native-no-propagation-with-errors
+      * 3.38%, native-partial
+      * 2.90%, native-error-propagated
 
   - Stopped because settings.max_examples=2000
 
 
-1 passed in 7.86s
+1 passed in 6.79s

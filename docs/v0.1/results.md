@@ -4,17 +4,23 @@
 
 | Criterion | Target | Measured | Verdict |
 |-----------|--------|----------|---------|
-| Large response (issue #189, 5,000 persons) | ≥ 3× | **13.72×** | PASS |
-| Small query (17 fields) | no regression (± 5 %) | **4.32× faster** | PASS |
-| **Fallback overhead** (introspection, every field has a resolver) | ≤ 5 % slower | **0.6 % slower** (0.99×) | PASS |
-| Mixed schema (custom resolvers on some fields) | no regression (± 5 %) | **1.50× faster** | PASS |
+| Large response (issue #189, 5,000 persons) | ≥ 3× | **14.50×** | PASS |
+| Small query (17 fields) | no regression (± 5 %) | **4.37× faster** | PASS |
+| **Fallback overhead** (introspection, every field has a resolver) | ≤ 5 % slower | **1.5 % slower** (0.99×) | PASS |
+| Mixed schema (custom resolvers on some fields) | no regression (± 5 %) | **1.47× faster** | PASS |
+| Fallback overhead through a framework subclass (Strawberry's own executor vs `Fast(FastExecutor, …)`) | ≤ 5 % slower | **1.01×** (not slower) | PASS |
 | graphql-core 3.3.2 `tests/execution` | 100 % with `FastExecutor` as default | **738/738**, 0 differences | PASS |
 | Hypothesis differential, `ci` profile | no counterexample | **2000 passing**, 0 failing | PASS |
 | Introspection of 10,000 types (nice to have) | ≥ 5× | 0.99× | MISS (v0.3) |
 
+These figures are from the full re-run after the subclass swap (`9bd0fa8`). Timings on this machine vary
+by several percent between sessions: the three v0.1 runs of the large case gave 13.36×, 13.72× and
+14.50×, so quote the range, not one figure.
+
 The two gates the spike added are the fallback overhead gate (above) and framework reach. On framework
 reach, Ariadne gets the native path, while Strawberry and django-graphex do not yet. Both pass an
-`is_awaitable` hook, which v0.1 does not support ([Framework reach](#framework-reach)).
+`is_awaitable` hook, which v0.1 does not support ([Framework reach](#framework-reach)). Combined with
+`FastExecutor`, Strawberry runs at its own speed.
 
 Errors are now completed natively. There is no abort-and-replay any more, and no attribute is read twice
 ([Native errors](#native-errors)).
@@ -32,7 +38,8 @@ HYPOTHESIS_PROFILE=ci uv run pytest -q tests/test_differential.py --hypothesis-s
 ```
 
 Each framework runs in its own environment. The commands are in the `bench/frameworks.py` docstring, and
-the outputs go to `bench/results/v0.1/frameworks/`.
+the outputs go to `bench/results/v0.1/frameworks/`. They use `uv run --no-cache`: otherwise uv reuses a
+cached build of `.` that predates source changes.
 
 **Setup.** The setup is the same as in the spike:
 
@@ -45,12 +52,13 @@ the outputs go to `bench/results/v0.1/frameworks/`.
 
 | Case | Plain median | FastExecutor median | Speed-up | Plain IQR % | Fast IQR % |
 |------|-------------:|--------------------:|---------:|------------:|-----------:|
-| large | 161.884 ms | 11.796 ms | 13.72× | 1.1 | 2.7 |
-| small | 50.781 µs | 11.750 µs | 4.32× | 0.9 | 1.1 |
-| introspection | 1326.400 ms | 1334.368 ms | 0.99× | 1.0 | 0.2 |
-| mixed | 156.409 ms | 104.167 ms | 1.50× | 0.8 | 1.0 |
+| large | 160.102 ms | 11.038 ms | 14.50× | 3.1 | 3.8 |
+| small | 51.398 µs | 11.769 µs | 4.37× | 1.2 | 1.5 |
+| introspection | 1267.951 ms | 1286.841 ms | 0.99× | 3.1 | 3.6 |
+| mixed | 149.059 ms | 101.550 ms | 1.47× | 1.5 | 2.6 |
 
-Source: `bench/results/v0.1/compare-3.3.2.json`.
+Source: `bench/results/v0.1/compare-3.3.2.json`. The first v0.1 run (`a3ba44c`, same script, quieter
+session: IQR ≤ 2.7 %) gave 13.72×, 4.32×, 0.99× and 1.50×.
 
 ### Compared with the spike prototype
 
@@ -66,8 +74,9 @@ run back to back in this session: spike, v0.1, then spike again.
 
 Sources: `bench/results/v0.1/spike-ab/{1-spike-1ad0de4,2-v0.1,3-spike-1ad0de4}.json`.
 
-- **Large.** Most of the drop from 15.67× is session drift: the spike code itself measures 13.7–13.8× today.
-  v0.1 is within about 3 %, which is inside the fast IQR (2.8–4.0 %).
+- **Large.** Most of the drop from 15.67× is session drift: the spike code itself measured 13.7–13.8× in
+  that session. v0.1 is within about 3 %, which is inside the fast IQR (2.8–4.0 %). Across sessions, v0.1
+  has measured 13.36×, 13.72× and 14.50×.
 - **Small.** v0.1 is about 1 µs (≈ 9 %) slower per execution than the prototype, and still 4.30× faster
   than plain graphql-core. v0.1 adds setup per execution and per plan root:
   - the eligibility and has-plan lookups
@@ -81,11 +90,12 @@ Sources: `bench/results/v0.1/spike-ab/{1-spike-1ad0de4,2-v0.1,3-spike-1ad0de4}.j
 
 | Variant | Median | GC share |
 |---------|-------:|---------:|
-| `execute_sync` | 163.142 ms | 3.6 % |
-| `FastExecutor` | 12.908 ms | 36.5 % |
-| hand-written floor | 7.829 ms | 63.6 % |
+| `execute_sync` | 161.833 ms | 3.0 % |
+| `FastExecutor` | 11.263 ms | 36.5 % |
+| hand-written floor | 6.053 ms | 57.2 % |
 
-`FastExecutor` takes 1.65× the hand-written floor (the spike measured 1.61×). What is left is mostly building the
+`FastExecutor` takes 1.86× the hand-written floor (the first v0.1 run measured 1.65×, the spike 1.61×; the
+floor's IQR is 11.6 % this time). What is left is mostly building the
 response's Python objects. The JSON-bytes output mode (RFC §6.4, v0.3) would remove that.
 
 ## Fallback overhead
@@ -98,8 +108,9 @@ Python override and a plan lookup.
 1. **No plan, no override.** Once per `(schema, operation)`, a static walk decides whether any field site
    can have a native plan. It caches the answer.
    - If no site can, or the executor cannot use the native path at all (async, middleware, a custom field
-     resolver), an exact `FastExecutor` turns into `_FallbackExecutor`. That subclass uses graphql-core's own
-     methods.
+     resolver), the executor turns into a fallback class whose object and list completion are graphql-core's
+     own: `_FallbackExecutor` for `FastExecutor`, and a cached `_Fallback<Name>` subclass for a subclass,
+     which keeps every other override of that subclass.
    - Sub-executors are `copy(self)`, so they keep the class.
 2. **Hook at object/list completion.** The hook moved from `complete_value` (1,151,427 calls per
    introspection) to `complete_object_value` and `complete_list_value` (230,268 calls). Leaves and non-null
@@ -107,17 +118,20 @@ Python override and a plan lookup.
 
 | Executor | Median | IQR % | vs plain | Extra per hooked call |
 |----------|-------:|------:|---------:|----------------------:|
-| plain | 1366.952 ms | 0.4 | 1.00× | 0 ns |
-| pass-through `complete_value` override (reference) | 1631.315 ms | 0.6 | 1.19× | — (230 ns per `complete_value`) |
-| `FastExecutor` | 1362.600 ms | 0.7 | 1.00× | −19 ns |
-| `FastExecutor` subclass (never swapped, hook forced) | 1752.499 ms | 0.6 | 1.28× | 1674 ns |
+| plain | 1339.907 ms | 5.2 | 1.00× | 0 ns |
+| pass-through `complete_value` override (reference) | 1616.326 ms | 1.6 | 1.21× | — (240 ns per `complete_value`) |
+| `FastExecutor` | 1341.524 ms | 2.2 | 1.00× | 7 ns |
+| `FastExecutor` subclass that undoes the swap (hook forced) | 1684.647 ms | 3.7 | 1.26× | 1497 ns |
 
 Source: `bench/results/v0.1/overhead-introspection.txt`.
 
 **Limits:**
 
-- **User subclasses keep the hook.** A user subclass of `FastExecutor` is never swapped, so its own
-  overrides are never bypassed. It therefore pays the hook on fallback-only operations: up to 1.28× here.
+- **A subclass that overrides a hook keeps it.** Its own `complete_object_value` or `complete_list_value`
+  must see every call, so it is never swapped and pays the hook on fallback-only operations: up to 1.26×
+  here (the forced-hook row). Any other subclass is swapped like `FastExecutor` (`9bd0fa8`; before it,
+  every subclass kept the hook). A hook override in a base class behind `FastExecutor` (a mixin) makes
+  the class non-native, so the native path never bypasses it.
 - **One plan keeps the hook for the whole operation.** An operation with at least one plan pays the hook
   on every object and list completion. The mixed case shows the net effect.
 - **Lists of leaves do not keep the hook.** A list of leaves is a plan root, but it does not keep the hook
@@ -133,8 +147,8 @@ Source: `bench/results/v0.1/overhead-introspection.txt`.
 - **Completed natively:** `address`, `job`, `partner` and `school`, which is 20,000 native subtrees per
   execution, each entered from graphql-core.
 
-Net result: **1.50× faster**. The RFC risk "FFI cost per Python callback" is real: one custom leaf per
-object gives up most of the 13.7×. It does not cause a regression, though.
+Net result: **1.47× faster**. The RFC risk "FFI cost per Python callback" is real: one custom leaf per
+object gives up most of the large-case speed-up. It does not cause a regression, though.
 
 ## Native errors
 
@@ -170,8 +184,8 @@ value already read:
   - Data, errors and JSON key order must be identical.
   - The **log of every attribute read, `Mapping.get` and resolver call** must be identical too. That log
     check failed on the abort-and-replay code (before `187a6db`), which proves the double reads.
-  - Events: native-complete 61.52 %, native-no-propagation 35.41 %, native-with-errors 16.81 %,
-    native-no-propagation-with-errors 12.37 %, native-error-propagated 3.91 %, fallback-only 21.37 %.
+  - Events: native-complete 60.92 %, native-no-propagation 40.09 %, native-with-errors 11.69 %,
+    native-no-propagation-with-errors 8.44 %, native-error-propagated 2.90 %, fallback-only 23.60 %.
   - The drawn root value is always a valid object. An invalid root only ever exercises graphql-core.
 - **Upstream suite** (`docs/v0.1/upstream/summary.txt`): 738/738 for both runs, 0 differences. There were
   26 native completions in 14 tests and 0 aborts.
@@ -198,11 +212,24 @@ Sources: `bench/results/v0.1/frameworks/*.txt`. Results were identical in every 
 - It can be recognized safely (closure cell `field`, `default_resolver is getattr`), but that would be
   dead code today. Strawberry always passes `is_awaitable=optimized_is_awaitable`, even from
   `execute_sync`, and v0.1 only runs natively when execution is synchronous with graphql-core's sentinel.
-- Also needed for real Strawberry schemas:
-  - native `is_type_of` (Strawberry sets it on every type that implements an interface)
-  - a combined executor class, because Strawberry overrides `build_resolve_info`
+- Also needed for real Strawberry schemas: native `is_type_of` (Strawberry sets it on every type that
+  implements an interface). It is not implemented in v0.1.
+- **Cost of combining it with `FastExecutor`.** Strawberry needs its own execution context, so users write
+  `class Fast(FastExecutor, StrawberryGraphQLCoreExecutionContext)`. That class cannot use the native path
+  (`is_awaitable`), so since `9bd0fa8` it becomes `_FallbackFast`: graphql-core's object and list
+  completion, with Strawberry's `build_resolve_info` kept. The gate in `bench/frameworks.py` (1,000 people
+  × 3 friends through `Schema.execute_sync`, interleaved, target ≥ 0.95×) gives:
 
-  It is not implemented in v0.1.
+  | Code | Class after init | Own executor / `Fast` | Verdict |
+  |------|------------------|----------------------:|---------|
+  | before the swap (`ce45008`) | `Fast` (hook kept) | 1.01× | PASS |
+  | after the swap | `_FallbackFast` | 1.01× | PASS |
+
+  Sources: `bench/results/v0.1/frameworks/strawberry-before-subclass-swap.txt` and `strawberry.txt`. The
+  kept hook was not measurable here: with `_fast` False it adds one Python call per object or list, and
+  Strawberry's own field execution dominates. The gate guards against a regression; it cannot tell the
+  two versions apart. The forced-hook row in [Fallback overhead](#fallback-overhead) shows what an
+  eligible executor that keeps the hook pays.
 
 **django-graphex.** Two things block it, both in django-graphex:
 
