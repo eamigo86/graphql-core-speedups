@@ -3,13 +3,13 @@
 Django, FastAPI and Litestar need no framework-specific setup for `FastExecutor`. What matters is how graphql-core
 runs (see [the rule](index.md#the-rule-what-the-native-path-needs)).
 
-!!! info "0.1.x (released) versus 0.2.0 (unreleased)"
+!!! info "0.1.x (released) versus 0.2.0"
     With the released 0.1.0 only **synchronous** execution reached the native path, so async handlers had to
-    run `graphql_sync` in a thread. With 0.2.0 (unreleased) an async handler that awaits `graphql(...)` is
+    run `graphql_sync` in a thread. With 0.2.0 an async handler that awaits `graphql(...)` is
     native too, and the thread is not needed for the native path. The tables show both; they differ only in
     the async rows.
 
-| Framework | Extra steps for the native path | Observed, 0.1.0 (released) | Observed, 0.2.0 (unreleased) |
+| Framework | Extra steps for the native path | Observed, 0.1.0 (released) | Observed, 0.2.0 |
 |-----------|---------------------------------|----------------------------|------------------------------|
 | [Django](#django) | none: use a sync view, or an async view awaiting `graphql(...)` (0.2.0) | native with a sync view and with `sync_to_async(graphql_sync)`; none with `await graphql(...)` | native in all three |
 | [FastAPI](#fastapi) | a plain `def` endpoint (thread pool), or `async def` awaiting `graphql(...)` (0.2.0) | native with `def`; none with `async def` | native with both |
@@ -18,7 +18,7 @@ runs (see [the rule](index.md#the-rule-what-the-native-path-needs)).
 The recipes below call `graphql_sync` with `executor_class=FastExecutor`. In every row where the native path
 was **not** reached, `FastExecutor` was still accepted and the response was identical to plain execution.
 
-!!! info "0.3.0 (unreleased): measured gain"
+!!! info "0.3.0: measured gain"
     Timed with and without `FastExecutor`, interleaved, through each framework's test client, large =
     5,000 persons ([0.3.0 results](../v0.3/results.md)); the native path applies in every row:
 
@@ -36,8 +36,8 @@ was **not** reached, `FastExecutor` was still accepted and the response was iden
 
 !!! note "Library versions"
     Observed with Django 6.1.3, FastAPI 0.165.0 (Starlette 1.10.0), Litestar 2.25.0, graphql-core 3.3.2 and
-    graphql-core-speedups 0.1.0 (released) and 0.2.0 (a build of the `feat/framework-reach` branch,
-    unreleased), using each framework's test client. The schema is the one from
+    graphql-core-speedups 0.1.0 (released) and 0.2.0 (a build of the `feat/framework-reach` branch;
+    shipped in 0.3.0), using each framework's test client. The schema is the one from
     [graphql-core](graphql-core.md). Handlers read the query from the JSON body.
 
 ## Django
@@ -128,7 +128,7 @@ A synchronous view is all it takes:
 ### Async views
 
 An `async def` view that awaits `graphql(...)` runs graphql-core asynchronously. With 0.1.0 `FastExecutor` works
-with no native path; with 0.2.0 (unreleased) it is native. With 0.1.0, to keep the native path in an async view,
+with no native path; with 0.2.0 it is native. With 0.1.0, to keep the native path in an async view,
 run the synchronous call in a thread (this also works with 0.2.0):
 
 ```python
@@ -149,7 +149,7 @@ whole execution. That variant was not run.
 
 Observed (plain graphql-core, Django test client and `AsyncClient`):
 
-| View | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+| View | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 | How it was observed |
 |------|---------------------|-------------------------------|---------------------------------|---------------------|
 | sync view, `graphql_sync` | yes | **yes** | **yes** | executor stayed `FastExecutor`; `execute_field` calls 5 → 1 |
 | async view, `await graphql(...)` | yes | no | **yes** | 0.1.0: executor became `_FallbackExecutor`, calls 5 → 5. 0.2.0: executor stayed `FastExecutor` (`is_awaitable`), calls 5 → 1 |
@@ -220,11 +220,11 @@ thread), so a synchronous `graphql_sync` call does not block the event loop.
 
 An `async def` endpoint that awaits `graphql(...)`, and any ASGI app you mount (Ariadne's `GraphQL`,
 Strawberry's router), executes asynchronously: `FastExecutor` is accepted. It is native with 0.2.0
-(unreleased) for graphql-core and Ariadne, and not with 0.1.0, or with Strawberry.
+and newer for graphql-core and Ariadne, and not with 0.1.0, or with Strawberry.
 
 Observed:
 
-| Endpoint | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+| Endpoint | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 | How it was observed |
 |----------|---------------------|-------------------------------|---------------------------------|---------------------|
 | graphql-core, `def` + `graphql_sync` | yes | **yes** | **yes** | executor stayed `FastExecutor`; calls 5 → 1 |
 | graphql-core, `async def` + `await graphql` | yes | no | **yes** | 0.1.0: `_FallbackExecutor`, calls 5 → 5. 0.2.0: `FastExecutor` (`is_awaitable`), calls 5 → 1 |
@@ -296,7 +296,7 @@ Litestar warns that untyped reserved keyword arguments stop working in 3.0.
 
 Observed:
 
-| Handler | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+| Handler | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 | How it was observed |
 |---------|---------------------|-------------------------------|---------------------------------|---------------------|
 | graphql-core, sync + `sync_to_thread=True` | yes | **yes** | **yes** | executor stayed `FastExecutor`; calls 5 → 1 |
 | graphql-core, sync without the flag | yes | **yes** | **yes** | same, plus Litestar's warning that a sync handler without the flag can block the event loop |
@@ -309,6 +309,6 @@ Observed:
 - django-graphex runs only in Django.
 - Graphene does not run on graphql-core 3.3; see [Graphene](graphene.md).
 - Other frameworks (Starlette, Flask, aiohttp, Sanic) were not run. The rule above applies to them: a
-  synchronous `graphql_sync` call reaches the native path, and with 0.2.0 (unreleased) so does an async
+  synchronous `graphql_sync` call reaches the native path, and with 0.2.0 so does an async
   execution awaiting `graphql(...)`.
 - Ariadne's ASGI `GraphQL` app was run on its own, not mounted in FastAPI or Litestar.

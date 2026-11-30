@@ -1,9 +1,8 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-11-30)
 
-On the `feat/native-resolvers` branch, stacked on 0.2.0's `feat/framework-reach`; not tagged, not on PyPI.
-Set in `Cargo.toml`.
+The first release since 0.1.0; it also contains the unpublished 0.2.0 and 0.1.1 entries below.
 
 - **Python 3.10 and 3.11 are supported.** `requires-python` is now `>=3.10` (graphql-core 3.3.1 and 3.3.2
   both need 3.10). Each platform gets two abi3 wheels: `cp310-abi3` for 3.10 and 3.11, and `cp312-abi3`, built
@@ -58,9 +57,9 @@ Set in `Cargo.toml`.
   `bench/results/v0.3/frameworks-perf/`; see [0.3.0 results](v0.3/results.md)). Large responses gain
   8.331–17.275× where the native path applies; small web queries 1.015–1.056×; Strawberry as shipped
   0.979–1.014× (no native path); django-graphex 4.4.0 0.995× large (no native path), and 1.667× with the
-  unreleased markers PR; Graphene is not compatible. Middleware disables the native path. The results page
+  markers PR #271, not in a release yet; Graphene is not compatible. Middleware disables the native path. The results page
   now explains, case by case, why each framework gains or not (django-graphex: the gain is not significant).
-  It also adds django-graphex with the middleware scoping of its PR #273 (unreleased): 1.103× large and 1.000×
+  It also adds django-graphex with the middleware scoping of its PR #273 (not in a release yet): 1.103× large and 1.000×
   small from `FastExecutor`, on top of a 1.431× gain from the scoping alone, which is django-graphex's.
 - **Fixed: a swapped resolver or a changed argument default is seen on called fields.** The plan snapshots
   a custom resolver and the arguments coerced once, but 0.2.0's `execute_field` read both live. For a field
@@ -102,9 +101,9 @@ fallback are used): large 15.54× (0.2.0: 15.27×), small 4.16× (0.2.0: 4.19×)
 3.3.2 passes 738/738 and 3.3.1 688/688, no differences; native completions 140 and 139 (124 and 123 in
 0.2.0) (`bench/results/v0.3/upstream-summary-3.3.2.txt`, `upstream-3.3.1.txt`).
 
-## 0.2.0 (unreleased)
+## 0.2.0 (not published; shipped in 0.3.0)
 
-On the `feat/framework-reach` branch; not tagged, not on PyPI (0.1.0 is the only release). Set in `Cargo.toml`.
+Set in `Cargo.toml`.
 
 - **Fixed: executor classes built per request are no longer kept alive.** The override and fallback
   caches were module-level dicts keyed by class, so a framework that builds a `FastExecutor` subclass per
@@ -152,7 +151,7 @@ mixed-marked 7.93×) and `compare-3.3.2-mixed-rerun.json` (mixed 6.33×, mixed-m
 `FastExecutor` as the default executor: 3.3.2 passes 738/738 and 3.3.1 688/688, no differences
 (`bench/results/v0.2/upstream-summary-3.3.2.txt`, `upstream-3.3.1.txt`).
 
-## 0.1.1
+## 0.1.1 (not published; shipped in 0.3.0)
 
 - graphql-core is now required as `>=3.3.1,<3.4` instead of exactly `3.3.2`. CI tests 3.3.1 and 3.3.2 on
   every change, and graphql-core `main` every week without blocking.

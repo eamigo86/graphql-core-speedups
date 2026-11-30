@@ -11,11 +11,11 @@ from graphql_core_speedups import FastExecutor
 result = execute_sync(schema, document, root_value, executor_class=FastExecutor)
 ```
 
-!!! note "Status: v0.1.0 released, 0.2.0 and 0.3.0 unreleased"
-    Tested with graphql-core **3.3.1** and **3.3.2**. The released 0.1.x is synchronous only and native per
-    whole object. The 0.2.0 branch (not on PyPI) adds mixed objects, native async execution, framework
-    [markers](usage/markers.md) and `is_type_of`; 0.3.0 (also unreleased) calls custom resolvers from the native walk. See the
-    [Changelog](changelog.md). The first table below is the released v0.1 one; the second is 0.3.0. See [Limitations](usage/limitations.md) for what is not covered.
+!!! note "Status: 0.3.0 is the current release"
+    Tested with graphql-core **3.3.1** and **3.3.2**. 0.1.0 was synchronous only and native per
+    whole object. Since 0.3.0 the library handles mixed objects, native async execution, framework
+    [markers](usage/markers.md) and `is_type_of`, and calls custom resolvers from the native walk. See the
+    [Changelog](changelog.md). The first table below is the v0.1 one; the second is 0.3.0. See [Limitations](usage/limitations.md) for what is not covered.
 
 ## What to expect
 
@@ -29,7 +29,7 @@ resolver hands control back to Python.
 | The large query with a custom resolver on `Person.name` and `Pet.name` | about 1.5× |
 | Operations that cannot use the native path (introspection: every field has a resolver) | no faster, at most 1.5 % slower |
 
-**0.3.0 (unreleased).** Timed with and without `FastExecutor` in every framework; the full table, the
+**0.3.0.** Timed with and without `FastExecutor` in every framework; the full table, the
 commands and the limits are in [0.3.0 results](v0.3/results.md):
 
 | Entry point | Large (5,000 persons) | Small (one person) |
@@ -39,8 +39,8 @@ commands and the limits are in [0.3.0 results](v0.3/results.md):
 | FastAPI, Litestar, Django (sync and async handlers) | 8.331–14.415× | 1.015–1.045× |
 | Strawberry, as shipped | 0.994× / 0.998× (no native path) | 0.998× / 1.014× |
 | django-graphex 4.4.0 (PyPI) | 0.995× (no native path) | 0.968× |
-| django-graphex with markers (unreleased PR) | 1.667× | 1.040× |
-| django-graphex with middleware scoping (PR #273, unreleased), playground | 1.103× | 1.000× |
+| django-graphex with markers (PR #271, not in a release yet) | 1.667× | 1.040× |
+| django-graphex with middleware scoping (PR #273, not in a release yet), playground | 1.103× | 1.000× |
 
 Small queries in web frameworks gain little because parsing and validation dominate. django-graphex gains little
 even with markers (the ORM and the view dominate). The reason for each row is in

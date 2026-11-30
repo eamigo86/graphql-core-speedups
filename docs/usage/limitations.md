@@ -1,7 +1,7 @@
 # Limitations
 
-!!! info "0.3.0 (unreleased) versus 0.1.x (released)"
-    This page describes 0.3.0, on the `feat/native-resolvers` branch. PyPI has 0.1.0 only. What 0.1.x did not
+!!! info "0.3.0 versus 0.1.x"
+    This page describes 0.3.0. What 0.1.x did not
     cover is listed in the [changelog](../changelog.md).
 
 ## Not in 0.3.0

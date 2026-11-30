@@ -19,8 +19,8 @@ graphql_sync(schema, source, root_value, executor_class=FastExecutor)
 It is constructed by graphql-core with the usual executor arguments. At construction it decides once whether
 the native path may be used for the execution.
 
-!!! info "0.3.0 (unreleased)"
-    The behaviour below is that of 0.3.0, on the `feat/native-resolvers` branch. PyPI has 0.1.0 only. In
+!!! info "0.3.0"
+    The behaviour below is that of 0.3.0. In
     0.1.x an object was native only when all its fields were plain and execution was synchronous; in 0.2.0
     custom resolvers still went through `execute_field`.
 

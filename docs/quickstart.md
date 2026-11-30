@@ -23,7 +23,7 @@ completed in Rust.
 !!! tip "To get the speed-up"
     Keep most of the response on graphql-core's default resolver (or on [marked](usage/markers.md)
     attribute resolvers). Each other custom resolver hands control back to Python. Async execution
-    (`await graphql(...)`, ASGI) is native in 0.2.0 (unreleased); in the released 0.1.x only synchronous
+    (`await graphql(...)`, ASGI) is native in 0.2.0; in the released 0.1.x only synchronous
     execution is. See [How it works](usage/how-it-works.md) for the exact conditions.
 
 Using a library or a web framework? See [Integrations](integrations/index.md).

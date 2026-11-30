@@ -56,22 +56,22 @@ app = GraphQL(schema, execution_context_class=FastExecutor)
 ```
 
 This works and returns the same payload as `GraphQL(schema)`. It executes asynchronously: with 0.1.0 that meant
-no native path; with 0.2.0 (unreleased) it is native. With 0.1.0, the native path in an ASGI stack needed
+no native path; with 0.2.0 it is native. With 0.1.0, the native path in an ASGI stack needed
 `graphql_sync` from a sync handler; see [Web frameworks](web-frameworks.md).
 
 ## Observed
 
-| Entry point | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 (unreleased) | How it was observed |
+| Entry point | Result equals plain | Native path, 0.1.0 (released) | Native path, 0.2.0 | How it was observed |
 |-------------|---------------------|-------------------------------|---------------------------------|---------------------|
 | `graphql_sync(..., execution_context_class=FastExecutor)` | yes | **yes** | **yes** | executor stayed `FastExecutor`; `execute_field` calls 5 → 1 |
 | `await graphql(..., execution_context_class=FastExecutor)` | yes | no | **yes** | 0.1.0: executor became `_FallbackExecutor`, calls 5 → 5. 0.2.0: executor stayed `FastExecutor` with graphql-core's `is_awaitable`, calls 5 → 1 |
 | `ariadne.asgi.GraphQL(..., execution_context_class=FastExecutor)` | yes (HTTP 200, same JSON) | no | **yes** | 0.1.0: executor became `_FallbackExecutor`. 0.2.0: executor stayed `FastExecutor` (`is_awaitable`) |
 
 Versions: ariadne 1.1.1, graphql-core 3.3.2, graphql-core-speedups 0.1.0 (released) and 0.2.0 (built from the
-`feat/framework-reach` branch, unreleased). The v0.1 probe output is in
+`feat/framework-reach` branch; shipped in 0.3.0). The v0.1 probe output is in
 `bench/results/v0.1/frameworks/ariadne.txt`, the 0.2.0 one in `bench/results/v0.2/frameworks/ariadne.txt`.
 
-**0.3.0 measurement (unreleased).** Ariadne 1.1.1, timed with and without `FastExecutor`, interleaved, large =
+**0.3.0 measurement.** Ariadne 1.1.1, timed with and without `FastExecutor`, interleaved, large =
 5,000 persons ([0.3.0 results](../v0.3/results.md)); `execute_field` 95,001 → 1 on large:
 
 | Entry point | Large | Small | Mixed |
