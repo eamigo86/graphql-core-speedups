@@ -15,6 +15,7 @@ BUILDERS: dict[str, Callable[[], Case]] = {
     "small": small_query.build,
     "introspection": introspection.build,
     "mixed": mixed.build,
+    "mixed-marked": mixed.build_marked,
 }
 
 

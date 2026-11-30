@@ -38,3 +38,28 @@ def test_mixed_case_matches_and_its_plain_subtrees_run_natively(
     # The root field and the custom ``name`` of each person and each pet; every other field,
     # address, job, partner and school included, is completed natively.
     assert calls == [1 + n * 2]
+
+
+def test_marked_mixed_case_is_fully_native_below_the_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With ``name`` marked, only the root field reaches graphql-core.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+    """
+    case = mixed.build_marked(10)
+    plain = case.execute()
+    case.check(plain)
+
+    calls = [0]
+    original = IncrementalExecutor.execute_field
+
+    def spy(self: IncrementalExecutor, *args: Any) -> Any:
+        """Count and delegate."""
+        calls[0] += 1
+        return original(self, *args)
+
+    monkeypatch.setattr(IncrementalExecutor, "execute_field", spy)
+    fast = case.execute(FastExecutor)
+    assert case.name == "mixed-marked"
+    assert fast.formatted == plain.formatted
+    assert calls == [1]
