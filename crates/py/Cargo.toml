@@ -3,6 +3,7 @@ name = "graphql-core-speedups-py"
 description = "PyO3 bindings for graphql-core-speedups."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lib]
