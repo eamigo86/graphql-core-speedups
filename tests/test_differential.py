@@ -13,6 +13,12 @@ The async test runs ``graphql.execute`` on the same kind of data where some valu
 (settling at once or after a loop turn, or raising) and custom resolvers may be ``async def``,
 with graphql-core's own ``is_awaitable`` and with a marked hook. How often an ``is_awaitable``
 hook is called is not compared: graphql-core also asks about values the native walk skips.
+
+Some fields get a *marked* attribute resolver (``__graphql_speedups__ = ("attr", name, mode)``,
+in both modes, as a function or a ``functools.partial``): the plain run executes the very same
+function that the fast run replaces with a native read. Some object types get an ``is_type_of``
+that answers True, False or None, or raises (and, in the async test, returns awaitables); every
+call is logged with its response path, so the call counts must match graphql-core's.
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ import os
 from collections.abc import Generator, Iterator, Mapping
 from dataclasses import make_dataclass
 from decimal import Decimal
-from functools import cache, lru_cache
+from functools import cache, lru_cache, partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -171,12 +177,116 @@ def _resolver(mode: str) -> Any:
     return resolve_async
 
 
+MARK_KINDS = ("none", "strict", "none-partial", "strict-partial")
+# ``checks`` are (type, behaviour); the async ones return awaitables.
+SYNC_BEHAVIOURS = ("true", "false", "none", "raise")
+ASYNC_BEHAVIOURS = ("aw-true", "aw-false", "aw-raise", "sleep-true", "sleep-false")
+CHECKED_TYPES = [t for t in SHAPE if t != "Query"]
+
+
+def _read_attr(name: str, strict: bool, source: Any) -> Any:
+    """Read an attribute the way the two marker modes promise.
+
+    Args:
+        name: The attribute (or dict key).
+        strict: ``getattr`` with no default for every root (True), else ``dict.get`` for dicts
+            and ``getattr(..., None)`` for the rest.
+        source: The parent value.
+
+    Returns:
+        The value; a callable value is returned, never called.
+    """
+    if strict:
+        return getattr(source, name)
+    if isinstance(source, dict):
+        return source.get(name)
+    return getattr(source, name, None)
+
+
+def _marked_resolver(name: str, kind: str) -> Any:
+    """Build a marked attribute resolver, as a function or a ``functools.partial``.
+
+    Args:
+        name: The attribute read.
+        kind: One of ``MARK_KINDS``.
+
+    Returns:
+        The resolver, carrying ``("attr", name, mode)``. It logs nothing: the fast run does not
+        call it, so reads are the only trace and they must match.
+    """
+    strict = kind.startswith("strict")
+    resolve: Any
+    if kind.endswith("partial"):
+        resolve = partial(_read_attr_for_partial, name, strict)
+    else:
+
+        def resolve(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+            """Read the attribute."""
+            return _read_attr(name, strict, source)
+
+    resolve.__graphql_speedups__ = (
+        "attr",
+        name,
+        "getattr_strict" if strict else "dict_or_getattr_none",
+    )
+    return resolve
+
+
+def _read_attr_for_partial(name: str, strict: bool, source: Any, info: Any) -> Any:
+    """Read an attribute; ``functools.partial`` binds the first two arguments."""
+    return _read_attr(name, strict, source)
+
+
+def _type_of(tname: str, behaviour: str) -> Any:
+    """Build an ``is_type_of`` that logs its call and answers as ``behaviour`` says.
+
+    Args:
+        tname: The object type name, recorded in the log.
+        behaviour: One of ``SYNC_BEHAVIOURS`` or ``ASYNC_BEHAVIOURS``.
+
+    Returns:
+        The predicate: a function, or a coroutine function for the async behaviours.
+    """
+
+    def decide() -> Any:
+        """Answer, or raise, as the behaviour says."""
+        if behaviour.endswith("raise"):
+            raise ValueError(f"is_type_of {tname}")
+        if behaviour == "none":
+            return None
+        return behaviour.endswith("true")
+
+    def log(info: GraphQLResolveInfo[Any]) -> None:
+        """Record the call by type, response path and field."""
+        _LOG[0].append(f"type_of {tname} {info.path.as_list()} {info.field_name}")
+
+    if behaviour in SYNC_BEHAVIOURS:
+
+        def check(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+            """Log, then answer."""
+            log(info)
+            return decide()
+
+        return check
+
+    async def check_async(source: Any, info: GraphQLResolveInfo[Any]) -> Any:
+        """Log, wait a loop turn when asked to, then answer."""
+        log(info)
+        if behaviour.startswith("sleep"):
+            await asyncio.sleep(0)
+        return decide()
+
+    return check_async
+
+
 @lru_cache(maxsize=1024)
 def schema_for(
     sdl: str,
     custom: bool = False,
     resolvers: frozenset[tuple[str, str]] = frozenset(),
     mode: str = "sync",
+    markers: frozenset[tuple[str, str, str]] = frozenset(),
+    checks: frozenset[tuple[str, str]] = frozenset(),
 ) -> GraphQLSchema:
     """Build (once per distinct SDL, flavour and resolver set) the schema.
 
@@ -188,6 +298,10 @@ def schema_for(
             makes them generic native leaves instead of the built-in fast paths.
         resolvers: The ``(type, field)`` pairs that get a custom resolver.
         mode: The kind of custom resolver, see ``_resolver``.
+        markers: The ``(type, field, kind)`` triples that get a marked attribute resolver (it
+            replaces a custom resolver on the same field), see ``_marked_resolver``.
+        checks: The ``(type, behaviour)`` pairs that get an ``is_type_of``, see ``_type_of``;
+            when a type is drawn twice the later behaviour in sorted order wins.
 
     Returns:
         The schema.
@@ -198,6 +312,10 @@ def schema_for(
         schema.type_map["PetType"].coerce_output_value = _pet_type  # type: ignore[attr-defined]
     for tname, fname in resolvers:
         schema.type_map[tname].fields[fname].resolve = _resolver(mode)  # type: ignore[attr-defined]
+    for tname, fname, kind in sorted(markers):
+        schema.type_map[tname].fields[fname].resolve = _marked_resolver(fname, kind)  # type: ignore[attr-defined]
+    for tname, behaviour in sorted(checks):
+        schema.type_map[tname].is_type_of = _type_of(tname, behaviour)  # type: ignore[attr-defined]
     return schema
 
 
@@ -301,9 +419,8 @@ def _object(tname: str, bad: bool, aw: bool = False) -> st.SearchStrategy[Desc]:
         missing = st.frozensets(st.sampled_from(names), min_size=1, max_size=2)
         drops = st.one_of(drops, drops, drops, missing)
     fields = st.fixed_dictionaries({f: _value(t, bad, aw) for f, t in SHAPE[tname]})
-    return st.tuples(st.sampled_from(("dataclass", "dict", "ns", "map")), fields, drops).map(
-        lambda t: ("obj", tname, *t)
-    )
+    styles = ("dataclass", "dict", "dictsub", "ns", "map")
+    return st.tuples(st.sampled_from(styles), fields, drops).map(lambda t: ("obj", tname, *t))
 
 
 @cache
@@ -388,6 +505,34 @@ class _Awaited:
         if isinstance(self._value, Exception):
             raise self._value
         return self._value
+
+
+class _LogDict(dict[str, Any]):
+    """A logged ``dict`` subclass: ``get`` is overridden, so it is what readers must call."""
+
+    def __init__(self, data: dict[str, Any], log: list[str], label: str) -> None:
+        """Store the data and where to log.
+
+        Args:
+            data: The dict content.
+            log: The read log.
+            label: The position of this object in the description.
+        """
+        super().__init__(data)
+        self._log, self._label = log, label
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """Log the read, then look the key up.
+
+        Args:
+            key: The key.
+            default: Returned when the key is missing.
+
+        Returns:
+            The stored value or ``default``.
+        """
+        self._log.append(f"read {self._label}.{key}")
+        return super().get(key, default)
 
 
 class _Ns(_Logged, SimpleNamespace):
@@ -477,6 +622,8 @@ def _build(d: Desc, log: list[str], label: str) -> Any:
         return values
     if style == "map":
         return _Map(values, log, label)
+    if style == "dictsub":
+        return _LogDict(values, log, label)
     obj = _CLASSES[tname](**built) if style == "dataclass" else _Ns(**values)
     obj._log, obj._label = log, label
     return obj
@@ -531,6 +678,37 @@ RESOLVERS: st.SearchStrategy[frozenset[tuple[str, str]]] = st.one_of(
     st.frozensets(st.sampled_from(FIELDS), min_size=1, max_size=5),
     st.frozensets(st.sampled_from(FIELDS), min_size=1, max_size=5),
 )
+MARKERS: st.SearchStrategy[frozenset[tuple[str, str, str]]] = st.one_of(
+    st.just(frozenset()),
+    st.just(frozenset()),
+    st.frozensets(
+        st.tuples(st.sampled_from(FIELDS), st.sampled_from(MARK_KINDS)).map(
+            lambda t: (*t[0], t[1])
+        ),
+        min_size=1,
+        max_size=8,
+    ),
+)
+_CHECK_TYPES = st.sampled_from(CHECKED_TYPES)
+_CHECK_SETS = st.frozensets(
+    st.tuples(_CHECK_TYPES, st.sampled_from(("true", "true", "true", "false", "none", "raise"))),
+    min_size=1,
+    max_size=3,
+)
+CHECKS: st.SearchStrategy[frozenset[tuple[str, str]]] = st.one_of(
+    st.just(frozenset()), _CHECK_SETS, _CHECK_SETS
+)
+CHECKS_ASYNC: st.SearchStrategy[frozenset[tuple[str, str]]] = st.one_of(
+    st.just(frozenset()),
+    _CHECK_SETS,
+    st.frozensets(
+        st.tuples(_CHECK_TYPES, st.sampled_from(SYNC_BEHAVIOURS + ASYNC_BEHAVIOURS * 2)),
+        min_size=1,
+        max_size=3,
+    ),
+)
+NO_MARKS: frozenset[tuple[str, str, str]] = frozenset()
+NO_CHECKS: frozenset[tuple[str, str]] = frozenset()
 PLAIN: frozenset[tuple[str, str]] = frozenset()
 MIXED: frozenset[tuple[str, str]] = frozenset({("Person", "name"), ("Pet", "type"), ("Job", "id")})
 
@@ -542,6 +720,8 @@ MIXED: frozenset[tuple[str, str]] = frozenset({("Person", "name"), ("Pet", "type
     custom=False,
     propagate=True,
     resolvers=PLAIN,
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
 )
 @example(
     flags=ALL_NON_NULL,
@@ -550,6 +730,8 @@ MIXED: frozenset[tuple[str, str]] = frozenset({("Person", "name"), ("Pet", "type
     custom=True,
     propagate=False,
     resolvers=PLAIN,
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
 )
 @example(
     flags=ALL_NON_NULL,
@@ -558,6 +740,8 @@ MIXED: frozenset[tuple[str, str]] = frozenset({("Person", "name"), ("Pet", "type
     custom=False,
     propagate=False,
     resolvers=PLAIN,
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
 )
 @example(
     flags=ALL_NON_NULL,
@@ -566,6 +750,8 @@ MIXED: frozenset[tuple[str, str]] = frozenset({("Person", "name"), ("Pet", "type
     custom=False,
     propagate=True,
     resolvers=MIXED,
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
 )
 @example(
     flags=ALL_NON_NULL,
@@ -574,6 +760,28 @@ MIXED: frozenset[tuple[str, str]] = frozenset({("Person", "name"), ("Pet", "type
     custom=True,
     propagate=False,
     resolvers=MIXED,
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=0,
+    root=_valid_root(),
+    custom=False,
+    propagate=True,
+    resolvers=PLAIN,
+    markers=frozenset({(t, f, k) for (t, f), k in zip(FIELDS, MARK_KINDS * 20, strict=False)}),
+    checks=frozenset({("Person", "true"), ("Pet", "true"), ("Address", "true")}),
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=2,
+    root=_valid_root(),
+    custom=False,
+    propagate=False,
+    resolvers=MIXED,
+    markers=frozenset({("Person", "name", "strict"), ("Pet", "type", "none")}),
+    checks=frozenset({("Person", "false"), ("Job", "raise")}),
 )
 @given(
     flags=st.tuples(*[st.booleans()] * N_FLAGS),
@@ -582,6 +790,8 @@ MIXED: frozenset[tuple[str, str]] = frozenset({("Person", "name"), ("Pet", "type
     custom=st.booleans(),
     propagate=st.booleans(),
     resolvers=RESOLVERS,
+    markers=MARKERS,
+    checks=CHECKS,
 )
 def test_fast_matches_plain(
     flags: tuple[bool, ...],
@@ -590,9 +800,11 @@ def test_fast_matches_plain(
     custom: bool,
     propagate: bool,
     resolvers: frozenset[tuple[str, str]],
+    markers: frozenset[tuple[str, str, str]],
+    checks: frozenset[tuple[str, str]],
 ) -> None:
     """The formatted result, its key order and the read and resolver-call log are identical."""
-    schema = schema_for(sdl_for(flags, custom), custom, resolvers)
+    schema = schema_for(sdl_for(flags, custom), custom, resolvers, "sync", markers, checks)
     document = (DOCS if propagate else DOCS_NO_PROPAGATION)[doc_index]
     plain, plain_log = _run(schema, document, root, fast=False)
     before = native_probe.snapshot()
@@ -603,6 +815,14 @@ def test_fast_matches_plain(
     event("fallback-only" if not done else "native-partial" if aborted else "native-complete")
     if done and resolvers:
         event("native-with-custom-resolvers")
+    if done and markers:
+        event("native-with-markers")
+    if done and checks:
+        event("native-with-is-type-of")
+    if checks and "Expected value of type" in json.dumps(fast):
+        event("is-type-of-rejected")
+    if checks and any(line.startswith("type_of") for line in fast_log):
+        event("is-type-of-called")
     if native_probe.snapshot()["raises"] - before["raises"]:
         event("native-error-propagated")
     if done and "errors" in fast:
@@ -642,7 +862,7 @@ async def _run_async(
     result = execute(schema, document, value, **kwargs)
     if inspect.isawaitable(result):
         result = await result
-    for _ in range(10):
+    for _ in range(60):
         await asyncio.sleep(0)
     return result.formatted, log
 
@@ -654,6 +874,8 @@ async def _run_async(
     custom=False,
     propagate=True,
     resolvers=MIXED,
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
     mode="sleep",
     hook=None,
 )
@@ -664,6 +886,32 @@ async def _run_async(
     custom=True,
     propagate=False,
     resolvers=PLAIN,
+    markers=NO_MARKS,
+    checks=NO_CHECKS,
+    mode="async",
+    hook=_marked_hook,
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=0,
+    root=_valid_root(),
+    custom=False,
+    propagate=True,
+    resolvers=PLAIN,
+    markers=frozenset({("Person", "name", "none"), ("Person", "age", "strict-partial")}),
+    checks=frozenset({("Person", "sleep-true"), ("Pet", "aw-true"), ("Address", "true")}),
+    mode="sync",
+    hook=None,
+)
+@example(
+    flags=ALL_NON_NULL,
+    doc_index=2,
+    root=_valid_root(),
+    custom=False,
+    propagate=False,
+    resolvers=PLAIN,
+    markers=NO_MARKS,
+    checks=frozenset({("Person", "sleep-false"), ("Job", "aw-raise")}),
     mode="async",
     hook=_marked_hook,
 )
@@ -674,8 +922,14 @@ async def _run_async(
     custom=st.booleans(),
     propagate=st.booleans(),
     resolvers=RESOLVERS,
+    markers=MARKERS,
+    checks=CHECKS_ASYNC,
     mode=st.sampled_from(("sync", "async", "sleep")),
     hook=st.sampled_from((None, _marked_hook)),
+)
+@pytest.mark.filterwarnings(
+    "ignore:coroutine .* was never awaited:RuntimeWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
 )
 def test_fast_matches_plain_async(
     flags: tuple[bool, ...],
@@ -684,11 +938,17 @@ def test_fast_matches_plain_async(
     custom: bool,
     propagate: bool,
     resolvers: frozenset[tuple[str, str]],
+    markers: frozenset[tuple[str, str, str]],
+    checks: frozenset[tuple[str, str]],
     mode: str,
     hook: Any,
 ) -> None:
-    """Under ``execute``, with awaitable values and async resolvers, results and logs are equal."""
-    schema = schema_for(sdl_for(flags, custom), custom, resolvers, mode)
+    """Under ``execute``, with awaitable values and async resolvers, results and logs are equal.
+
+    A rejected or failed object can abandon coroutines that were never started, in graphql-core
+    itself as much as in the native path, so the "never awaited" warnings are ignored.
+    """
+    schema = schema_for(sdl_for(flags, custom), custom, resolvers, mode, markers, checks)
     document = (DOCS if propagate else DOCS_NO_PROPAGATION)[doc_index]
     plain, plain_log = asyncio.run(_run_async(schema, document, root, False, hook))
     before = native_probe.snapshot()
@@ -700,6 +960,12 @@ def test_fast_matches_plain_async(
         event("native-with-async-resolvers")
     if done and any(line.startswith("await") for line in fast_log):
         event("native-with-awaited-values")
+    if done and markers:
+        event("native-with-markers")
+    if done and any(b in ASYNC_BEHAVIOURS for _, b in checks):
+        event("native-with-async-is-type-of")
+    if checks and "Expected value of type" in json.dumps(fast):
+        event("is-type-of-rejected")
     if done and "errors" in fast:
         event("native-with-errors")
     assert fast == plain

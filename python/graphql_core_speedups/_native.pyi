@@ -8,11 +8,22 @@ class Plan:
     """A compiled completion plan for one field's return type and selection."""
 
     def __init__(
-        self, spec: tuple[Any, ...], undefined: object, mapping: type, abort: object
+        self,
+        spec: tuple[Any, ...],
+        undefined: object,
+        mapping: type,
+        abort: object,
+        glue: tuple[Any, ...],
     ) -> None:
-        """Build a plan from the nested-tuple spec and the Python objects it needs."""
+        """Build a plan from the nested-tuple spec, the Python objects it needs and the glue."""
     def complete(
-        self, value: object, executor: object, info: object, path: object, fdl: object
+        self,
+        value: object,
+        executor: object,
+        info: object,
+        path: object,
+        fdl: object,
+        aw: object,
     ) -> object:
         """Complete ``value`` of the field described by ``info``, ``path`` and ``fdl``.
 

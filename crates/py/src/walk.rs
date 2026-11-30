@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySlice, PyString, PyTuple, PyType};
 
 use crate::Plan;
-use crate::spec::{Fast, Field, Kind, Leaf, Node};
+use crate::spec::{Fast, Field, Kind, Leaf, Node, Object, Read};
 
 type Obj<'py> = Bound<'py, PyAny>;
 
@@ -25,6 +25,21 @@ pub(crate) struct Glue {
     pub(crate) settle: Py<PyAny>,
     /// `types.GeneratorType`, for graphql-core's generator-based coroutine rule.
     pub(crate) generator: Py<PyAny>,
+    /// `(type, source, fdl)`: graphql-core's `invalid_return_type_error`, for a rejected value.
+    pub(crate) type_error: Py<PyAny>,
+    /// `(executor, awaitable, type, fdl, path, source)`: await an asynchronous `is_type_of`,
+    /// then complete the object, like the async branch of `complete_object_value`.
+    pub(crate) after_type_of: Py<PyAny>,
+}
+
+/// What the walk learns about the source of an object, each fact computed on first use.
+struct Source<'py> {
+    /// The source when it is an exact `dict`.
+    as_dict: Option<Bound<'py, PyDict>>,
+    /// `isinstance(source, Mapping)`, for the stock read.
+    is_map: Option<PyResult<bool>>,
+    /// `isinstance(source, dict)`, for the marked `dict_or_getattr_none` read.
+    is_dict: Option<PyResult<bool>>,
 }
 
 /// How the walk tells whether a value is awaitable, fixed per executor at run time.
@@ -160,7 +175,7 @@ impl<'a, 'py> Walk<'a, 'py> {
         }
         match &node.kind {
             Kind::List(inner) => self.list(node, inner, value),
-            Kind::Object(fields) => self.object(fields, value),
+            Kind::Object(object) => self.object(object, value),
             Kind::Leaf { named, fast } => {
                 if let Fast::Enum(lookup) = fast {
                     match lookup.bind(py).get_item(value) {
@@ -392,17 +407,59 @@ impl<'a, 'py> Walk<'a, 'py> {
         Ok(Slot::Pending(awaitable))
     }
 
-    fn object(&mut self, fields: &'a [Field], source: &Obj<'py>) -> PyResult<Slot<'py>> {
+    /// Call the object type's `is_type_of(source, info)` with the enclosing field's info, as
+    /// `complete_object_value` does before it reads anything.
+    ///
+    /// Returns `Some(Pending)` when the answer is awaitable: the coroutine awaits it, rejects a
+    /// falsy result and then completes the object. A falsy synchronous answer is raised as
+    /// graphql-core's invalid-return-type error, for the nearest field or item boundary.
+    fn check_type(
+        &mut self,
+        object: &'a Object,
+        is_type_of: &Obj<'py>,
+        source: &Obj<'py>,
+    ) -> PyResult<Option<Slot<'py>>> {
         let py = self.py;
-        let as_dict = source.cast_exact::<PyDict>().ok();
-        let is_map = if as_dict.is_some() {
-            Ok(false)
-        } else {
-            self.is_mapping(source)
+        let info = self.info()?;
+        let answer = is_type_of.call1((source, info))?;
+        if self.is_aw(&answer)? {
+            let path = self.path_of(self.segs.len())?;
+            let awaitable = self.glue.after_type_of.bind(py).call1((
+                self.executor,
+                answer,
+                object.object_type.bind(py),
+                self.fdl(),
+                path,
+                source,
+            ))?;
+            return Ok(Some(Slot::Pending(awaitable)));
+        }
+        if !answer.is_truthy()? {
+            let error = self.glue.type_error.bind(py).call1((
+                object.object_type.bind(py),
+                source,
+                self.fdl(),
+            ))?;
+            return Err(PyErr::from_value(error));
+        }
+        Ok(None)
+    }
+
+    fn object(&mut self, object: &'a Object, source: &Obj<'py>) -> PyResult<Slot<'py>> {
+        let py = self.py;
+        if let Some(is_type_of) = &object.is_type_of
+            && let Some(pending) = self.check_type(object, is_type_of.bind(py), source)?
+        {
+            return Ok(pending);
+        }
+        let mut src = Source {
+            as_dict: source.cast_exact::<PyDict>().ok().cloned(),
+            is_map: None,
+            is_dict: None,
         };
         let out = PyDict::new(py);
         let mut slots: Vec<Bound<'py, PyString>> = Vec::new();
-        for field in fields {
+        for field in &object.fields {
             if let Kind::Const(s) = &field.node.kind {
                 out.set_item(field.key.bind(py), s.bind(py))?;
                 continue;
@@ -416,7 +473,7 @@ impl<'a, 'py> Walk<'a, 'py> {
                 self.unwind(depth);
                 done.and_then(|done| self.slot(done))
             } else {
-                match self.field(field, source, as_dict, &is_map) {
+                match self.field(field, source, &mut src) {
                     Ok(done) => Ok(done),
                     Err(err) => {
                         self.unwind(depth + 1);
@@ -461,34 +518,42 @@ impl<'a, 'py> Walk<'a, 'py> {
         ))
     }
 
-    /// Read a field the way `default_field_resolver` does, then complete it: the body of the
-    /// `try` in `execute_field`. An awaitable read goes to `complete_awaitable_value`.
+    /// Read a field, then complete it: the body of the `try` in `execute_field`. The read is
+    /// `default_field_resolver`'s for a stock field and the marked attribute read for a marked
+    /// resolver. An awaitable read goes to `complete_awaitable_value`.
     fn field(
         &mut self,
         field: &'a Field,
         source: &Obj<'py>,
-        as_dict: Option<&Bound<'py, PyDict>>,
-        is_map: &PyResult<bool>,
+        src: &mut Source<'py>,
     ) -> PyResult<Slot<'py>> {
         let py = self.py;
-        let name = field.name.bind(py);
-        let raw = match (as_dict, is_map) {
-            (Some(dict), _) => dict.get_item(name)?,
-            (None, Err(err)) => return Err(err.clone_ref(py)),
-            (None, Ok(true)) => Some(source.call_method1("get", (name,))?),
-            (None, Ok(false)) => match source.getattr(name) {
-                Ok(v) => Some(v),
-                Err(e) if e.is_instance_of::<PyAttributeError>(py) => None,
-                Err(e) => return Err(e),
-            },
-        };
-        let value = match raw {
-            Some(v) if v.is_callable() => {
-                let info = self.info()?;
-                v.call1((info,))?
+        let value = match &field.read {
+            Read::Stock => self.stock_read(field, source, src)?,
+            Read::DictOrGetattrNone(attr) => {
+                let attr = attr.bind(py);
+                if let Some(dict) = &src.as_dict {
+                    dict.get_item(attr)?.unwrap_or_else(|| py.None().into_bound(py))
+                } else {
+                    if src.is_dict.is_none() {
+                        let dict_type = py.get_type::<PyDict>();
+                        src.is_dict = Some(source.is_instance(dict_type.as_any()));
+                    }
+                    match src.is_dict.as_ref().expect("set above") {
+                        Err(err) => return Err(err.clone_ref(py)),
+                        // A dict subclass: its own `get`, which may be overridden.
+                        Ok(true) => source.call_method1("get", (attr,))?,
+                        Ok(false) => match source.getattr(attr) {
+                            Ok(v) => v,
+                            Err(e) if e.is_instance_of::<PyAttributeError>(py) => {
+                                py.None().into_bound(py)
+                            }
+                            Err(e) => return Err(e),
+                        },
+                    }
+                }
             }
-            Some(v) => v,
-            None => py.None().into_bound(py),
+            Read::GetattrStrict(attr) => source.getattr(attr.bind(py))?,
         };
         if self.is_aw(&value)? {
             let info = self.info()?;
@@ -508,6 +573,42 @@ impl<'a, 'py> Walk<'a, 'py> {
         }
         let slot = self.complete(&field.node, &value)?;
         self.wrap(slot, &field.node.gql_type)
+    }
+
+    /// `default_field_resolver`: `Mapping.get` for a mapping, `getattr` otherwise (None when the
+    /// attribute is missing), and a callable value is called with the resolve info.
+    fn stock_read(
+        &mut self,
+        field: &'a Field,
+        source: &Obj<'py>,
+        src: &mut Source<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let py = self.py;
+        let name = field.name.bind(py);
+        let raw = if let Some(dict) = &src.as_dict {
+            dict.get_item(name)?
+        } else {
+            if src.is_map.is_none() {
+                src.is_map = Some(self.is_mapping(source));
+            }
+            match src.is_map.as_ref().expect("set above") {
+                Err(err) => return Err(err.clone_ref(py)),
+                Ok(true) => Some(source.call_method1("get", (name,))?),
+                Ok(false) => match source.getattr(name) {
+                    Ok(v) => Some(v),
+                    Err(e) if e.is_instance_of::<PyAttributeError>(py) => None,
+                    Err(e) => return Err(e),
+                },
+            }
+        };
+        Ok(match raw {
+            Some(v) if v.is_callable() => {
+                let info = self.info()?;
+                v.call1((info,))?
+            }
+            Some(v) => v,
+            None => py.None().into_bound(py),
+        })
     }
 
     /// The boundary of `execute_field` / `complete_list_item_value`: an `Exception` goes to

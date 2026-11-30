@@ -16,7 +16,9 @@ use crate::walk::{Aw, Glue, Walk};
 /// scalars off their fast path) is handed to the executor's own graphql-core methods with the
 /// value already read, so results, errors, paths and null propagation are graphql-core's. A
 /// field of an object that graphql-core must resolve itself (custom resolver, arguments, a type
-/// with no native completion) is run by `executor.execute_field`, in field order.
+/// with no native completion) is run by `executor.execute_field`, in field order. Fields
+/// marked as plain attribute reads are read natively, and an object type's `is_type_of` runs
+/// before its fields are read.
 #[pyclass(frozen, module = "graphql_core_speedups._native")]
 pub struct Plan {
     root: Node,
@@ -32,8 +34,9 @@ impl Plan {
     ///
     /// `undefined` is graphql-core's `Undefined`, `mapping` is `collections.abc.Mapping` and
     /// `abort` is the sentinel `complete` returns for a root list that is not a list or tuple.
-    /// `glue` is the tuple `(await_pending, await_completed, settle, generator_type)` of Python
-    /// helpers that build the awaitables of a parent with pending slots (see `Walk`).
+    /// `glue` is the tuple `(await_pending, await_completed, settle, generator_type,
+    /// invalid_type_error, complete_after_type_of)` of Python helpers that build the awaitables
+    /// of a parent with pending slots and the `is_type_of` error and async branch (see `Walk`).
     #[new]
     fn new(
         spec: &Bound<'_, PyTuple>,
@@ -52,6 +55,8 @@ impl Plan {
                 completed: glue.get_item(1)?.unbind(),
                 settle: glue.get_item(2)?.unbind(),
                 generator: glue.get_item(3)?.unbind(),
+                type_error: glue.get_item(4)?.unbind(),
+                after_type_of: glue.get_item(5)?.unbind(),
             },
         })
     }
