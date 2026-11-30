@@ -143,7 +143,9 @@ def _document_is_static(operation: Node, fragments: Mapping[str, FragmentDefinit
     return result
 
 
+_HOOKS = ("complete_object_value", "complete_list_value")
 _override_cache: dict[type, bool] = {}
+_fallback_cache: dict[type, type | None] = {}
 
 
 def _overrides_skipped(cls: type) -> bool:
@@ -153,11 +155,16 @@ def _overrides_skipped(cls: type) -> bool:
         cls: The executor class.
 
     Returns:
-        True if any of ``_SKIPPED_METHODS`` differs from ``IncrementalExecutor``'s.
+        True if any of ``_SKIPPED_METHODS`` differs from ``IncrementalExecutor``'s, or if a
+        base class behind ``FastExecutor`` overrides one of the two hooks (the native path
+        would bypass it).
     """
     if cls not in _override_cache:
         _override_cache[cls] = any(
             getattr(cls, n) is not getattr(IncrementalExecutor, n) for n in _SKIPPED_METHODS
+        ) or any(
+            getattr(super(FastExecutor, cls), n) is not getattr(IncrementalExecutor, n)
+            for n in _HOOKS
         )
     return _override_cache[cls]
 
@@ -165,6 +172,34 @@ def _overrides_skipped(cls: type) -> bool:
 # graphql-core's own methods, called through these aliases instead of ``super()``.
 _complete_object_value = IncrementalExecutor.complete_object_value
 _complete_list_value = IncrementalExecutor.complete_list_value
+
+
+def _fallback_class(cls: type) -> type | None:
+    """Return the class an executor of ``cls`` becomes when it cannot use the native path.
+
+    Args:
+        cls: The executor class, ``FastExecutor`` or a subclass.
+
+    Returns:
+        A cached subclass of ``cls`` whose hooks are the next implementations behind
+        ``FastExecutor``, ``cls`` itself when it is already one, or None when ``cls``
+        overrides a hook itself or cannot be subclassed, so it keeps the hook.
+    """
+    if cls not in _fallback_cache:
+        if any(getattr(cls, n) is not getattr(FastExecutor, n) for n in _HOOKS):
+            _fallback_cache[cls] = None
+        else:
+            namespace: dict[str, Any] = {n: getattr(super(FastExecutor, cls), n) for n in _HOOKS}
+            namespace["__doc__"] = f"``{cls.__name__}`` completing values without the native hooks."
+            try:
+                # ponytail: the user's __init_subclass__ runs for this derived class too.
+                _fallback_cache[cls] = type(cls)(f"_Fallback{cls.__name__}", (cls,), namespace)
+            except TypeError:
+                _fallback_cache[cls] = None  # for example an __init_subclass__ needing kwargs
+        derived = _fallback_cache[cls]
+        if derived is not None:
+            _fallback_cache[derived] = derived
+    return _fallback_cache[cls]
 
 
 class FastExecutor(IncrementalExecutor):
@@ -179,9 +214,10 @@ class FastExecutor(IncrementalExecutor):
     that cannot use it (async, middleware, custom field resolver, abort signal, non-static
     document, a class overriding a method the native path skips) or whose operation has no
     native plan anywhere is turned into a
-    ``_FallbackExecutor``, whose methods are graphql-core's own, so it pays no override cost.
-    Only exact ``FastExecutor`` instances are swapped: a user subclass keeps the hook, because
-    its own overrides must not be bypassed, and the hook then checks ``_fast`` itself.
+    derived fallback class, whose hooks are graphql-core's own (or the next ones in the MRO
+    behind ``FastExecutor``), so it pays no override cost. Subclasses are swapped too, unless
+    they override a hook themselves: such a subclass keeps the hook, because its override
+    must not be bypassed, and the hook then checks ``_fast`` itself.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -203,10 +239,12 @@ class FastExecutor(IncrementalExecutor):
             and self.abort_signal is None
             and _document_is_static(self.operation, self.fragment_definitions)
         )
-        if type(self) is FastExecutor and not (self._fast and self._has_plan()):
-            # Sub-executors are copies, which keep the class; binding methods on the instance
-            # would carry the parent's bound method into them.
-            self.__class__ = _FallbackExecutor
+        if not (self._fast and self._has_plan()):
+            fallback = _fallback_class(type(self))
+            if fallback is not None:
+                # Sub-executors are copies, which keep the class; binding methods on the
+                # instance would carry the parent's bound method into them.
+                self.__class__ = fallback
 
     def _has_plan(self) -> bool:
         """Tell whether any field site of the operation can have a native plan.
@@ -462,3 +500,6 @@ class _FallbackExecutor(FastExecutor):
 
     complete_object_value = _complete_object_value
     complete_list_value = _complete_list_value
+
+
+_fallback_cache[FastExecutor] = _fallback_cache[_FallbackExecutor] = _FallbackExecutor

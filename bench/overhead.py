@@ -7,8 +7,8 @@ natively there and everything falls back. This compares four executors in interl
 - ``pass-through``: a subclass whose ``complete_value`` only calls ``super()``, i.e. the
   reference price of the pre-v0.1 override (one Python call per value).
 - ``fast``: ``FastExecutor``, which swaps itself for graphql-core's own methods here.
-- ``fast, hook forced``: a trivial ``FastExecutor`` subclass, which is never swapped, so it
-  shows the residual cost of the object/list hook.
+- ``fast, hook forced``: a trivial ``FastExecutor`` subclass that undoes the swap in
+  ``__init__``, so it shows the residual cost of the object/list hook.
 
 It also counts ``complete_value`` and ``complete_object_value`` + ``complete_list_value``
 calls per execution to express the gaps per call.
@@ -44,7 +44,17 @@ class PassThroughExecutor(IncrementalExecutor):
 
 
 class HookedFastExecutor(FastExecutor):
-    """A trivial subclass: not swapped, so the object/list hook stays in place."""
+    """A trivial subclass that undoes the swap, so the object/list hook stays in place."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Build the executor, then restore this class and with it the hook.
+
+        Args:
+            *args: Passed to ``FastExecutor``.
+            **kwargs: Passed to ``FastExecutor``.
+        """
+        super().__init__(*args, **kwargs)
+        self.__class__ = HookedFastExecutor
 
 
 class CountingExecutor(IncrementalExecutor):

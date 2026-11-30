@@ -592,8 +592,8 @@ def test_async_and_middleware_are_swapped(monkeypatch: pytest.MonkeyPatch) -> No
     assert all(has_core_hooks(e) for e in created)
 
 
-def test_user_subclass_is_never_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A user subclass keeps its own override even on a fallback-only operation."""
+def test_subclass_overriding_a_hook_is_never_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subclass overriding a hook keeps it even on a fallback-only operation."""
     calls = [0]
 
     class Mine(FastExecutor):
@@ -958,7 +958,9 @@ def test_subclass_overriding_a_skipped_method_is_not_eligible(
     plain = graphql.execute_sync(make_schema(), document, TREE)
     mine = graphql.execute_sync(make_schema(), document, TREE, executor_class=Mine)
     assert mine.formatted == plain.formatted
-    assert [type(e) for e in created] == [Mine]
+    assert len(created) == 1
+    assert isinstance(created[0], Mine)
+    assert has_core_hooks(created[0])  # swapped to a derived class, its own override still runs
     assert not created[0]._fast
     assert seen == ["node", "s"]
 
@@ -1075,3 +1077,101 @@ def test_field_level_directive_still_falls_back(monkeypatch: pytest.MonkeyPatch)
         build_schema(sdl), "query Q { node { s @marker } }", {"node": {"s": "x"}}, monkeypatch
     )
     assert executed == 2
+
+
+def test_subclass_overriding_a_non_hook_method_is_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subclass that cannot go native is swapped to graphql-core's hooks, its override kept."""
+    seen: list[str] = []
+
+    class Mine(FastExecutor):
+        """A subclass that observes every field execution."""
+
+        def execute_field(
+            self, parent_type: Any, source: Any, fdl: Any, path: Any, context: Any
+        ) -> Any:
+            """Record the field and delegate."""
+            seen.append(path.key)
+            return super().execute_field(parent_type, source, fdl, path, context)
+
+    created = capture_executors(monkeypatch)
+    run_mine = graphql.execute_sync(
+        make_schema(), parse("{ node { s } }"), TREE, executor_class=Mine
+    )
+    assert (
+        run_mine.formatted
+        == graphql.execute_sync(make_schema(), parse("{ node { s } }"), TREE).formatted
+    )
+    assert isinstance(created[0], Mine)
+    assert type(created[0]) is not Mine
+    assert has_core_hooks(created[0])
+    assert seen == ["node", "s"]
+
+
+def test_strawberry_shaped_subclass_is_swapped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A non-sentinel is_awaitable (as Strawberry passes) makes a subclass non-native, swapped."""
+
+    class Mine(FastExecutor):
+        """A subclass that only changes how resolve infos are built."""
+
+        def build_resolve_info(self, *args: Any) -> GraphQLResolveInfo[Any]:
+            """Build the info as graphql-core does."""
+            return super().build_resolve_info(*args)
+
+    created = capture_executors(monkeypatch)
+    document = parse("{ node { s nodes { s } } nodes { s } }")
+    plain = graphql.execute_sync(make_schema(), document, TREE)
+    mine = graphql.execute(
+        make_schema(),
+        document,
+        TREE,
+        executor_class=Mine,
+        is_awaitable=graphql.pyutils.is_awaitable,
+    )
+    assert isinstance(mine, ExecutionResult)
+    assert mine.formatted == plain.formatted
+    assert isinstance(created[0], Mine)
+    assert not created[0]._fast
+    assert has_core_hooks(created[0])
+
+
+def test_derived_fallback_class_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two executions of the same subclass share one derived fallback class."""
+
+    class Mine(FastExecutor):
+        """A trivial subclass."""
+
+    created = capture_executors(monkeypatch)
+    for _ in range(2):
+        graphql.execute_sync(
+            custom_resolver_schema(), parse("{ node { s } }"), TREE, executor_class=Mine
+        )
+    assert type(created[0]) is type(created[1])
+    assert type(created[0]) is not Mine
+
+
+def test_mixin_behind_fast_executor_sees_every_object_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hook override behind FastExecutor in the MRO makes the class non-native, not bypassed."""
+    calls = [0]
+
+    class Counting(IncrementalExecutor):
+        """A mixin counting object completions."""
+
+        def complete_object_value(self, *args: Any) -> Any:
+            """Count and delegate."""
+            calls[0] += 1
+            return super().complete_object_value(*args)
+
+    class Mine(FastExecutor, Counting):
+        """FastExecutor in front of the counting mixin."""
+
+    created = capture_executors(monkeypatch)
+    document = parse("{ node { s node { s } } }")
+    plain = graphql.execute_sync(make_schema(), document, TREE)
+    mine = graphql.execute_sync(make_schema(), document, TREE, executor_class=Mine)
+    assert mine.formatted == plain.formatted
+    assert not created[0]._fast
+    assert calls[0] == 2
+    hook = type(created[0]).__dict__["complete_object_value"]
+    assert hook is Counting.__dict__["complete_object_value"]
