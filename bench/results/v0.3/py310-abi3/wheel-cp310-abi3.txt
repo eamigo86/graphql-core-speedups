@@ -1,0 +1,10 @@
+| criterion | case | plain median | fast median | speed-up | plain IQR % | fast IQR % | target | kill if | verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| large | large | 158.800 ms | 12.315 ms | 12.89× | 2.1 | 5.7 | ≥ 3.00× | < 2.00× | PASS |
+| small | small | 50.252 µs | 12.384 µs | 4.06× | 2.5 | 1.7 | ≥ 0.95× | < 0.91× | PASS |
+| small-fresh | small-fresh | 137.206 µs | 99.146 µs | 1.38× | 2.6 | 1.5 | ≥ 1.00× | < 0.91× | PASS |
+| large-fresh | large-fresh | 164.563 ms | 13.639 ms | 12.07× | 2.0 | 6.1 | ≥ 3.00× | < 2.00× | PASS |
+| introspection | introspection | 1345.354 ms | 990.088 ms | 1.36× | 0.8 | 1.0 | ≥ 5.00× | - | MISS |
+| fallback | introspection | 1345.354 ms | 990.088 ms | 1.36× | 0.8 | 1.0 | ≥ 0.95× | - | PASS |
+| mixed | mixed | 160.306 ms | 20.877 ms | 7.68× | 17.7 | 137.1 | ≥ 0.95× | < 0.91× | PASS |
+| mixed-marked | mixed-marked | 166.567 ms | 38.459 ms | 4.33× | 14.1 | 79.4 | ≥ 0.95× | < 0.91× | PASS |

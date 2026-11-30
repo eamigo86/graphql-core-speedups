@@ -280,5 +280,5 @@ def environment() -> dict[str, object]:
         "graphql_core_version": importlib.metadata.version("graphql-core"),
         "graphql_core_source": _graphql_core_source(),
         "graphql_file": graphql.__file__,
-        "timestamp_utc": datetime.datetime.now(datetime.UTC).isoformat(),
+        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }

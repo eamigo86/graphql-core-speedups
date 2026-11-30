@@ -12,7 +12,7 @@
     uv add graphql-core-speedups
     ```
 
-The package requires Python 3.12 or newer and depends on `graphql-core>=3.3.1,<3.4`. The
+The package requires Python 3.10 or newer and depends on `graphql-core>=3.3.1,<3.4`. The
 accelerator hooks graphql-core internals, so only the releases tested in CI use the native path: **3.3.1** and
 **3.3.2**. On any other release in the range it warns once (`RuntimeWarning`) and behaves exactly like
 graphql-core's `IncrementalExecutor`.
@@ -23,7 +23,7 @@ imports has moved, the fallback stays: the variable cannot override a broken imp
 
 ## Wheels
 
-Release wheels are built with the stable ABI (`abi3`), so one wheel serves every CPython from 3.12:
+Release wheels are built with the stable ABI (`abi3`), so each wheel serves a range of CPython releases: `cp310-abi3` for 3.10 and 3.11, and `cp312-abi3`, which pip prefers on 3.12 and newer. Both are built for every platform:
 
 | Platform | Wheel |
 |----------|-------|

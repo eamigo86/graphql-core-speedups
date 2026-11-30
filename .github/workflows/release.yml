@@ -1,4 +1,5 @@
-# Build abi3 wheels and the sdist, smoke-test them, and publish to PyPI on a version tag.
+# Build two abi3 wheels per platform (cp310-abi3 for 3.10 and 3.11, cp312-abi3 for 3.12 and newer)
+# and the sdist, smoke-test them, and publish to PyPI on a version tag.
 #
 # Publishing uses PyPI Trusted Publishing (OIDC): no API token is stored anywhere. It only runs
 # on a pushed `v*` tag, in the `pypi` environment, whose required reviewer approves each upload.
@@ -47,6 +48,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # cp310-abi3: the default features, runs on every CPython from 3.10.
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: build
@@ -54,14 +56,28 @@ jobs:
           manylinux: auto
           rust-toolchain: stable
           args: --out dist
+      # cp312-abi3: PyO3 may use the vectorcall functions that entered the stable ABI in 3.12; pip
+      # prefers this wheel on 3.12 and newer.
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: build
+          target: ${{ matrix.target }}
+          manylinux: auto
+          rust-toolchain: stable
+          args: --out dist --no-default-features --features abi3-py312
       - if: matrix.smoke
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - if: matrix.smoke
-        name: Smoke-test the wheel
+        name: Smoke-test the wheels
         shell: bash
         run: |
-          wheel=$(ls dist/*.whl)
-          uv run --isolated --no-project --python 3.12 --with "$wheel" python -I -c "$SMOKE"
+          ls dist
+          cp310=$(ls dist/*-cp310-abi3-*.whl)
+          cp312=$(ls dist/*-cp312-abi3-*.whl)
+          # The cp310 wheel on its floor and on 3.12; the cp312 wheel only installs on 3.12 or newer.
+          uv run --isolated --no-project --python 3.10 --with "$cp310" python -I -c "$SMOKE"
+          uv run --isolated --no-project --python 3.12 --with "$cp310" python -I -c "$SMOKE"
+          uv run --isolated --no-project --python 3.12 --with "$cp312" python -I -c "$SMOKE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.platform }}
@@ -86,7 +102,8 @@ jobs:
       - name: Build from the sdist and smoke-test it
         run: |
           sdist=$(ls dist/*.tar.gz)
-          uv run --isolated --no-project --python 3.12 --with "$sdist" python -I -c "$SMOKE"
+          # The sdist builds with the default features: a cp310-abi3 wheel, smoke-tested on its floor.
+          uv run --isolated --no-project --python 3.10 --with "$sdist" python -I -c "$SMOKE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-sdist

@@ -470,7 +470,7 @@ def django_graphex_report() -> None:
     author = Author.objects.create(name="a")
     book = Book.objects.create(
         title="T", body="B", pages=3, rating=1.5, price="2.50", pub_date=datetime.date(2020, 1, 1),
-        created=datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC),
+        created=datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc),
         kind="a", meta={"x": 1},
         author=author,
     )  # fmt: skip

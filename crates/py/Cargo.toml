@@ -11,5 +11,13 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.30.1", features = ["abi3-py312", "extension-module"] }
+pyo3 = { version = "0.30.1", features = ["extension-module"] }
 graphql-core-speedups-core = { path = "../core" }
+
+# The stable-ABI floor. The default wheel (cp310-abi3) runs on CPython 3.10 and newer. Release builds
+# add a cp312-abi3 wheel with `--no-default-features --features abi3-py312`: vectorcall is in the
+# stable ABI only from 3.12, so it is faster there (docs/changelog.md has the measurement).
+[features]
+default = ["abi3-py310"]
+abi3-py310 = ["pyo3/abi3-py310"]
+abi3-py312 = ["pyo3/abi3-py312"]

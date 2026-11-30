@@ -5,6 +5,10 @@
 On the `feat/native-resolvers` branch, stacked on 0.2.0's `feat/framework-reach`; not tagged, not on PyPI.
 Set in `Cargo.toml`.
 
+- **Python 3.10 and 3.11 are supported.** `requires-python` is now `>=3.10` (graphql-core 3.3.1 and 3.3.2
+  both need 3.10). Each platform gets two abi3 wheels: `cp310-abi3` for 3.10 and 3.11, and `cp312-abi3`, built
+  with the `abi3-py312` cargo feature, which pip prefers on 3.12 and newer. The measurement is in
+  `bench/results/v0.3/py310-abi3/`.
 - **Custom resolvers are called from the native walk.** A field with a callable resolver, with or without
   arguments, is no longer handed to graphql-core's `execute_field`. The walk builds the info with the
   executor's `build_resolve_info` (framework overrides keep working), coerces the arguments with graphql-core's

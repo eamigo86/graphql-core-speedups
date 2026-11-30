@@ -47,8 +47,8 @@ django-graphex's own playground benchmark runs from a throwaway worktree of its 
 
 Notes on what is measured:
 
-- Async variants run on one event loop kept for the whole process (``asyncio.Runner``), as a server
-  does, instead of paying ``asyncio.run``'s loop creation in every call.
+- Async variants run on one event loop kept for the whole process (``asyncio.new_event_loop``), as a
+  server does, instead of paying ``asyncio.run``'s loop creation in every call.
 - Strawberry (a) is the framework as it ships. Strawberry (b), "potential, not Strawberry's
   behaviour", has the harness set ``__graphql_speedups__`` on the basic-field closures
   (``("attr", python_name, "getattr_strict")``, by wrapping
@@ -95,8 +95,9 @@ from bench.schema import PET_TYPES, SCHEMA, SDL, make_people, make_root
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = Path("bench/results/v0.3/frameworks-perf")
 _X = "\N{MULTIPLICATION SIGN}"
-RUNNER = asyncio.Runner()
+RUNNER = asyncio.new_event_loop()
 """One event loop for every async variant of the process."""
+asyncio.set_event_loop(RUNNER)
 
 
 class ResultMismatch(AssertionError):
@@ -373,7 +374,7 @@ def graphql_core(rep: Report) -> None:
             )
             return await result if isawaitable(result) else result
 
-        return RUNNER.run(go())
+        return RUNNER.run_until_complete(go())
 
     for workload, case in cases.items():
         for variant, run in (("execute_sync", run_sync), ("execute (async)", run_async)):
@@ -423,7 +424,7 @@ def ariadne(rep: Report) -> None:
                 schema, {"query": query}, root_value=root, execution_context_class=cls
             )
 
-        return RUNNER.run(go())
+        return RUNNER.run_until_complete(go())
 
     for workload, (query, kind) in _workloads().items():
         for variant, run in (("graphql_sync", run_sync), ("graphql (async)", run_async)):
@@ -630,7 +631,7 @@ def strawberry_(rep: Report) -> None:
 
     def run_async(schema: Any, query: str) -> Any:
         """Await ``Schema.execute`` on the shared loop."""
-        return RUNNER.run(schema.execute(query))
+        return RUNNER.run_until_complete(schema.execute(query))
 
     def run_all(label: str, built: dict[str, tuple[Any, Any]]) -> None:
         """Compare every workload and entry point of one build."""
@@ -1060,7 +1061,7 @@ def django(rep: Report) -> None:
         """POST through the sync client for sync routes, the async client for async routes."""
         data = {"data": dumps(json), "content_type": "application/json"}
         if url.startswith("/async"):
-            return RUNNER.run(aclient.post(url, **data))
+            return RUNNER.run_until_complete(aclient.post(url, **data))
         return client.post(url, **data)
 
     _web_compare(rep, post, {"sync": "sync view + graphql_sync", "async": "async view + graphql"})

@@ -149,6 +149,8 @@ Details: [Integrations](docs/integrations/index.md), [0.3.0 results](docs/v0.3/r
 
 ```bash
 uv sync                                    # builds the extension (release profile)
+# For benchmarks on 3.12+, build what pip installs there (the cp312-abi3 wheel):
+# MATURIN_PEP517_ARGS="--no-default-features --features abi3-py312" uv sync --reinstall-package graphql-core-speedups
 uv run pytest -q
 HYPOTHESIS_PROFILE=ci uv run pytest -q tests/test_differential.py
 sh tests/upstream/run.sh

@@ -37,7 +37,11 @@ export UPSTREAM_CHECKOUT="$DIR"
 # Test dependencies exactly as the checkout declares them (its [dependency-groups].test),
 # minus tooling the execution tests never use (tox, coverage, codspeed).
 WITH=$(uv run --project "$ROOT" python - "$DIR/pyproject.toml" <<'PY'
-import re, sys, tomllib
+import re, sys
+try:
+    import tomllib
+except ImportError:  # Python 3.10: pytest pulls in tomli
+    import tomli as tomllib
 skip = {"tox", "pytest-cov", "pytest-codspeed"}
 deps = tomllib.load(open(sys.argv[1], "rb"))["dependency-groups"]["test"]
 seen = {re.split(r"[<>=!~ ;]", d, 1)[0]: d for d in deps}

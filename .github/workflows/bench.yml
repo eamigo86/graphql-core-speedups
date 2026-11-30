@@ -15,6 +15,10 @@ jobs:
   bench:
     name: Benchmarks (Linux x86-64)
     runs-on: ubuntu-latest
+    env:
+      # Measure the cp312-abi3 build that pip installs on CPython 3.12 and newer, not the default
+      # cp310-abi3 one (see crates/py/Cargo.toml).
+      MATURIN_PEP517_ARGS: --no-default-features --features abi3-py312
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

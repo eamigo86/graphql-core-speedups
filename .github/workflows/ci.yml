@@ -40,6 +40,8 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The release build of the cp312 wheel selects the higher abi3 floor.
+      - run: cargo clippy -p graphql-core-speedups-py --all-targets --no-default-features --features abi3-py312 -- -D warnings
       # The PyO3 crate is an extension-module cdylib and does not link on its own.
       - run: cargo test -p graphql-core-speedups-core
 
@@ -49,8 +51,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The abi3 floor and the newest CPython.
-        python: ["3.12", "3.14"]
+        # The abi3 floor, the other pre-3.12 release, the abi3-py312 wheel's floor and the newest CPython.
+        python: ["3.10", "3.11", "3.12", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

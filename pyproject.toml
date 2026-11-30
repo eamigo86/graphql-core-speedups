@@ -8,7 +8,7 @@ description = "Optional Rust accelerator for graphql-core execution."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.12"
+requires-python = ">=3.10"
 dynamic = ["version"]
 # The accelerator hooks graphql-core internals, so only releases tested in CI are trusted: the
 # package warns and falls back to plain graphql-core on any other (see docs/usage/limitations.md).
@@ -17,7 +17,9 @@ dependencies = ["graphql-core>=3.3.1,<3.4"]
 
 [dependency-groups]
 dev = [
-    "hypothesis>=6.170.24",
+    # Newer Hypothesis releases need Python 3.11; 3.10 resolves to its last compatible release.
+    "hypothesis>=6.170.24; python_full_version >= '3.11'",
+    "hypothesis; python_full_version < '3.11'",
     "mypy",
     "pytest",
     "ruff",
@@ -40,7 +42,7 @@ cache-keys = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "D", "SIM", "RUF"]
@@ -50,7 +52,7 @@ convention = "google"
 
 [tool.mypy]
 strict = true
-python_version = "3.12"
+python_version = "3.10"
 files = ["python", "bench", "tests"]
 
 [tool.pytest.ini_options]
