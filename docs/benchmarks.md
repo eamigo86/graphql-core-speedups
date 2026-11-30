@@ -22,8 +22,8 @@ The final 0.3.0 measurement times every framework with and without `FastExecutor
 control arm. The summary table, the library cases, the commands and the limits are in
 [0.3.0 results](v0.3/results.md); the recorded files are in `bench/results/v0.3/`. In short: large responses
 gain 8.331–17.275× where the native path applies, small web queries 1.015–1.056×, and Strawberry and
-django-graphex 4.4.0 gain nothing (0.968–1.014×) as shipped; django-graphex with markers gains 1.03–1.67×
-because the ORM and the view dominate. With django-graphex PR #273 (middleware scoping, not in a release yet) its
+django-graphex 4.4.0 gained nothing (0.968–1.014×) as shipped; django-graphex with markers (PR #271, shipped in 4.5.0, measured on the PR branch) gains 1.03–1.67×
+because the ORM and the view dominate. With django-graphex PR #273 (middleware scoping, shipped in 4.5.0, measured at the PR's commit) its
 playground gains 1.103× from `FastExecutor`; the scoping itself is 1.431× and is django-graphex's. The reason for each case is in
 [Why each case gains, or not](v0.3/results.md#why-each-case-gains-or-not).
 
@@ -77,4 +77,4 @@ The Strawberry overhead gate (1,000 people with 3 friends each, own executor aga
 1.00× in 0.2.0 (0.1.0: 1.01×), target 0.95× or better: PASS. The probes run synchronously, so they do not
 show the async change; the async observations are in [Integrations](integrations/index.md). The 0.3.0
 outcomes, measured with timings, are in [0.3.0 results](v0.3/results.md): the only change from
-this table is django-graphex with its markers PR (#271, not in a release yet), which is native (`execute_field` 2002 → 1).
+this table is django-graphex with its markers PR (#271, shipped in 4.5.0, measured on the PR branch), which is native (`execute_field` 2002 → 1).

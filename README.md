@@ -35,12 +35,13 @@ resolver hands control back to Python.
 | FastAPI, Litestar, Django (sync and async handlers) | 8.331–14.415× | 1.015–1.045× |
 | Strawberry, as shipped (`execute_sync` / `execute`) | 0.994× / 0.998× (no native path) | 0.998× / 1.014× |
 | django-graphex 4.4.0 (PyPI) | 0.995× (no native path) | 0.968× |
-| django-graphex with markers (PR #271, not in a release yet) | 1.667× | 1.040× |
-| django-graphex with middleware scoping (PR #273, not in a release yet), playground | 1.103× | 1.000× |
+| django-graphex with markers (PR #271, shipped in 4.5.0; measured on the PR branch) | 1.667× | 1.040× |
+| django-graphex with middleware scoping (PR #273, shipped in 4.5.0; measured at the PR's commit), playground | 1.103× | 1.000× |
 
 Small queries in web frameworks gain little because parsing and validation dominate. Strawberry and
-django-graphex 4.4.0 gain nothing as shipped, and django-graphex gains little even with markers (the ORM and
-the view dominate); middleware disables the native path. The reason for each row is in
+django-graphex 4.4.0 gained nothing as shipped, and django-graphex gains little even with markers (the ORM and
+the view dominate); middleware disables the native path. The django-graphex rows marked "PR" were measured on
+those PR branches, not on the 4.5.0 package. The reason for each row is in
 [Why each case gains, or not](docs/v0.3/results.md#why-each-case-gains-or-not).
 
 - **Ranges, one machine.** The released ranges span the v0.1 runs: three of the large and small cases, two of the
@@ -134,11 +135,12 @@ before the cost of its own override.
 - **Strawberry** does not reach the native path (its `is_awaitable` hook and basic-field resolvers are
   unmarked), in 0.1.0, 0.2.0 or 0.3.0: 0.979–1.014× in the 0.3.0 measurement. Combined as above, it is no
   slower than Strawberry alone (0.1.0 gate: 1.01×, 1,000 people with 3 friends each).
-- **django-graphex** 4.4.0 does not reach the native path: it has no markers yet (0.995× large). With the
-  markers of django-graphex PR #271 (not in a release yet) and `middleware=[]`: 1.667× on a model schema, 1.11× on its
-  playground (large); ORM and view work dominate. With the playground's 3 middleware entries there is no native
-  path: any middleware disables it. With django-graphex PR #273 (middleware scoping, not in a release yet) the
-  playground's real settings open the native path: `FastExecutor` adds 1.103× large, on top of 1.431× that the
+- **django-graphex** 4.4.0 did not reach the native path: it had no markers (0.995× large). Its 4.5.0 release
+  ships the markers (PR #271) and the middleware scoping (PR #273); it needs `graphql-core-speedups` 0.3.0 or
+  later. The figures here were measured on the PR branches, not on 4.5.0. With the markers and `middleware=[]`:
+  1.667× on a model schema, 1.11× on its playground (large); ORM and view work dominate. With the playground's 3
+  middleware entries there is no native path: any middleware disables it. With the middleware scoping (PR #273)
+  the playground's real settings open the native path: `FastExecutor` adds 1.103× large, on top of 1.431× that the
   scoping alone gives, which is django-graphex's gain.
 - **graphene** does not support graphql-core 3.3.
 

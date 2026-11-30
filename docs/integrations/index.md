@@ -29,7 +29,7 @@ That has two consequences:
   `async def` routes use graphql-core's own `is_awaitable`, so they take the native path. In 0.1.x they
   returned the same results but ran graphql-core's own code.
 - **A library can still block the native path.** A library that passes its own `is_awaitable` hook without a
-  marker (Strawberry, the released django-graphex 4.4.0) is not eligible. An object is native when at least one
+  marker (Strawberry, django-graphex 4.4.0 and earlier) is not eligible. An object is native when at least one
   of its fields is natively readable (default resolver, or a [marked](../usage/markers.md) attribute resolver);
   a library that puts an unmarked private resolver on every field leaves no field to read natively.
 
@@ -38,7 +38,7 @@ That has two consequences:
 | Library | Entry point | Native path, 0.1.x (released) | Native path, 0.2.0 | Measured, 0.3.0 | Web frameworks |
 |---------|-------------|-------------------------------|---------------------------------|------------------------------|----------------|
 | [graphql-core](graphql-core.md) 3.3.1, 3.3.2 | `executor_class=FastExecutor` | **yes**, `execute_sync` / `graphql_sync` only | **yes**, sync and async (`graphql`, `execute`) | native; large 17.275× sync, 12.448× async | [Django, FastAPI, Litestar](web-frameworks.md) |
-| [django-graphex](django-graphex.md) 4.4.0 | `GraphQLView.as_view(executor_class=FastExecutor)` | no | no: the released view has no markers yet; a separate django-graphex PR adds them | 4.4.0: no native path, 0.995× large. With the markers PR #271 (not in a release yet): native (`execute_field` 2002 → 1), 1.667× large; the gain is not significant ([why](../v0.3/results.md#why-each-case-gains-or-not)) | Django only |
+| [django-graphex](django-graphex.md) 4.5.0 | `GraphQLView.as_view(executor_class=FastExecutor)` | no | no: 4.4.0 and earlier have no markers; 4.5.0 adds them (PR #271) | 4.4.0: no native path, 0.995× large. With the markers of PR #271 (shipped in 4.5.0; measured on the PR branch): native (`execute_field` 2002 → 1), 1.667× large; the gain is not significant ([why](../v0.3/results.md#why-each-case-gains-or-not)) | Django only |
 | [Strawberry](strawberry.md) 0.341.3 | `execution_context_class=Fast`, a `FastExecutor` combined with Strawberry's context | no | no: its hook and basic-field resolvers are unmarked | no native path as shipped: 0.994× large (sync), 0.998× (async) | [Django, FastAPI, Litestar](web-frameworks.md) |
 | [Ariadne](ariadne.md) 1.1.1 | `graphql_sync(..., execution_context_class=FastExecutor)` | **yes**, `graphql_sync` only | **yes**, `graphql_sync`, the async `graphql()` and the ASGI `GraphQL` app | native; large 17.004× sync, 11.878× async | [Django, FastAPI, Litestar](web-frameworks.md) |
 | [Graphene](graphene.md) 3.4.3 | none | not compatible: needs graphql-core `<3.3` | not compatible | not compatible; not timed | none |

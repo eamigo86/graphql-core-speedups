@@ -39,11 +39,12 @@ commands and the limits are in [0.3.0 results](v0.3/results.md):
 | FastAPI, Litestar, Django (sync and async handlers) | 8.331–14.415× | 1.015–1.045× |
 | Strawberry, as shipped | 0.994× / 0.998× (no native path) | 0.998× / 1.014× |
 | django-graphex 4.4.0 (PyPI) | 0.995× (no native path) | 0.968× |
-| django-graphex with markers (PR #271, not in a release yet) | 1.667× | 1.040× |
-| django-graphex with middleware scoping (PR #273, not in a release yet), playground | 1.103× | 1.000× |
+| django-graphex with markers (PR #271, shipped in 4.5.0; measured on the PR branch) | 1.667× | 1.040× |
+| django-graphex with middleware scoping (PR #273, shipped in 4.5.0; measured at the PR's commit), playground | 1.103× | 1.000× |
 
 Small queries in web frameworks gain little because parsing and validation dominate. django-graphex gains little
-even with markers (the ORM and the view dominate). The reason for each row is in
+even with markers (the ORM and the view dominate). Its "PR" rows were measured on those PR branches, not on the
+4.5.0 package that ships them. The reason for each row is in
 [Why each case gains, or not](v0.3/results.md#why-each-case-gains-or-not).
 
 !!! warning "Where the v0.1 numbers come from"
