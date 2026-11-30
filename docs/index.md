@@ -36,5 +36,5 @@ resolver hands control back to Python.
 
 - [Installation](installation.md) and the [Quick Start](quickstart.md) get you running in a minute.
 - [Why an accelerator?](why.md) explains the problem and what this does and does not do.
-- [Frameworks](usage/frameworks.md) shows the entry point for graphql-core, django-graphex, Ariadne and
-  Strawberry.
+- [Integrations](integrations/index.md) has install and usage steps for graphql-core, django-graphex,
+  Strawberry, Ariadne and Graphene, and for Django, FastAPI and Litestar.

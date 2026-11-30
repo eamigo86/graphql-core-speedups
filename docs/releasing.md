@@ -12,3 +12,9 @@
     The publish job checks that the sdist for the tag's version exists in the build, and fails otherwise.
 
 `workflow_dispatch` builds and smoke-tests everything without publishing or deploying.
+
+## Documentation-only changes
+
+Between releases, publish documentation changes merged into `main` with the **Docs** workflow: Actions →
+Docs → Run workflow, on `main`. It builds the site with `--strict` and deploys it to GitHub Pages. It does
+not build or publish the package.

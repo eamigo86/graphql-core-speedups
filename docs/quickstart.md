@@ -24,4 +24,4 @@ completed in Rust.
     Keep most of the response on graphql-core's default resolver and run synchronously. Each custom resolver
     hands control back to Python. See [How it works](usage/how-it-works.md) for the exact conditions.
 
-Using a framework? See [Frameworks](usage/frameworks.md).
+Using a library or a web framework? See [Integrations](integrations/index.md).

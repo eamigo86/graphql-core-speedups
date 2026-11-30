@@ -85,11 +85,19 @@ nav:
     - Why an accelerator?: why.md
   - User Guide:
     - How it works: usage/how-it-works.md
-    - Frameworks: usage/frameworks.md
     - Correctness: usage/correctness.md
     - Limitations: usage/limitations.md
+  - Integrations:
+    - Overview: integrations/index.md
+    - graphql-core: integrations/graphql-core.md
+    - django-graphex: integrations/django-graphex.md
+    - Strawberry: integrations/strawberry.md
+    - Ariadne: integrations/ariadne.md
+    - Graphene: integrations/graphene.md
+    - Web frameworks: integrations/web-frameworks.md
   - Benchmarks:
     - Overview: benchmarks.md
+    - Schema and data: benchmarks/schema.md
     - v0.1 results: v0.1/results.md
   - API Reference:
     - FastExecutor: api/fast-executor.md
