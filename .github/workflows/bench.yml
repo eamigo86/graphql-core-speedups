@@ -174,9 +174,12 @@ jobs:
             if [ "$side" = base ]; then ref=$BASE_REF; else ref=$HEAD_REF; fi
             git worktree add --detach "../src-$side" "origin/$ref" 2>/dev/null \
               || git worktree add --detach "../src-$side" "$ref"
-            # Refs older than the abi3-py312 feature build with their own default.
+            # Refs older than the abi3-py312 crate feature build with their own default (before it,
+            # pyo3's abi3-py312 was fixed in the dependency line, so that default is the cp312 build).
             build_args=""
-            if grep -q 'abi3-py312' "../src-$side/crates/py/Cargo.toml"; then build_args=$MATURIN_PEP517_ARGS; fi
+            if grep -q '^abi3-py312 *=' "../src-$side/crates/py/Cargo.toml"; then
+              build_args=$MATURIN_PEP517_ARGS
+            fi
             (cd "../src-$side" && MATURIN_PEP517_ARGS="$build_args" \
               uv build --wheel --out-dir "$GITHUB_WORKSPACE/dist-$side")
             echo "accelerator $side: $ref $(git -C "../src-$side" rev-parse HEAD)" \
