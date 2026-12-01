@@ -6,6 +6,9 @@
 #
 # Two jobs: `bench` (the core benchmarks) and `frameworks` (bench/frameworks_perf.py for every
 # framework, one after the other on ONE runner, so one run's per-framework table is one machine).
+# With `ab_head_ref` set, only the `ab` job runs instead: it builds the accelerator at two refs and
+# times four arms (two accelerator builds x two django-graphex specs) interleaved on ONE runner,
+# so the arms of one run are compared on one machine.
 name: Benchmarks (Linux)
 
 on:
@@ -15,6 +18,22 @@ on:
         description: Requirement spec for the django-graphex framework run (a PyPI name, a pin, or a VCS url)
         type: string
         default: django-graphex
+      ab_base_ref:
+        description: "A/B: the accelerator's base ref (the ab job runs only when ab_head_ref is set)"
+        type: string
+        default: main
+      ab_head_ref:
+        description: "A/B: the accelerator's head ref; empty runs the bench and frameworks jobs"
+        type: string
+        default: ""
+      ab_graphex_base:
+        description: "A/B: django-graphex requirement spec of the base arms"
+        type: string
+        default: django-graphex
+      ab_graphex_head:
+        description: "A/B: django-graphex requirement spec of the head arms"
+        type: string
+        default: django-graphex
 
 permissions:
   contents: read
@@ -22,6 +41,7 @@ permissions:
 jobs:
   bench:
     name: Benchmarks (Linux x86-64)
+    if: ${{ inputs.ab_head_ref == '' }}
     runs-on: ubuntu-latest
     env:
       # Measure the cp312-abi3 build that pip installs on CPython 3.12 and newer, not the default
@@ -59,6 +79,7 @@ jobs:
 
   frameworks:
     name: Frameworks (Linux x86-64)
+    if: ${{ inputs.ab_head_ref == '' }}
     runs-on: ubuntu-latest
     env:
       MATURIN_PEP517_ARGS: --no-default-features --features abi3-py312
@@ -115,5 +136,99 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: bench-linux-frameworks-${{ github.run_id }}
+          path: bench-out
+          if-no-files-found: error
+
+  ab:
+    name: A/B arms (Linux x86-64)
+    if: ${{ inputs.ab_head_ref != '' }}
+    runs-on: ubuntu-latest
+    env:
+      MATURIN_PEP517_ARGS: --no-default-features --features abi3-py312
+      # Passed through the environment, never interpolated into a script.
+      BASE_REF: ${{ inputs.ab_base_ref }}
+      HEAD_REF: ${{ inputs.ab_head_ref }}
+      GRAPHEX_BASE: ${{ inputs.ab_graphex_base }}
+      GRAPHEX_HEAD: ${{ inputs.ab_graphex_head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      # The harness is this checkout's; only the accelerator is built at the two refs.
+      - name: Build the two wheels
+        run: |
+          mkdir -p bench-out
+          for side in base head; do
+            if [ "$side" = base ]; then ref=$BASE_REF; else ref=$HEAD_REF; fi
+            git worktree add --detach "../src-$side" "origin/$ref" 2>/dev/null \
+              || git worktree add --detach "../src-$side" "$ref"
+            (cd "../src-$side" && uv build --wheel --out-dir "$GITHUB_WORKSPACE/dist-$side")
+            echo "accelerator $side: $ref $(git -C "../src-$side" rev-parse HEAD)" >> bench-out/arms.txt
+          done
+          {
+            echo "django-graphex base: $GRAPHEX_BASE"
+            echo "django-graphex head: $GRAPHEX_HEAD"
+            echo "harness: $(git rev-parse HEAD)"
+            echo "arm 1: accelerator base + django-graphex base"
+            echo "arm 2: accelerator head + django-graphex base"
+            echo "arm 3: accelerator base + django-graphex head"
+            echo "arm 4: accelerator head + django-graphex head"
+          } >> bench-out/arms.txt
+          cat bench-out/arms.txt
+      - name: Record the machine
+        run: |
+          {
+            echo "runner: ${RUNNER_NAME:-unknown} (${RUNNER_OS} ${RUNNER_ARCH})"
+            uname -a
+            lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz' || true
+          } | tee bench-out/machine.txt
+      # Each arm twice, the second pass in reverse order, so drift along the run hits every arm.
+      - name: Run the arms
+        run: |
+          py() {
+            local wheel=$1; shift
+            uv run --no-project -q --python 3.12 --with "dist-$wheel"/*.whl "$@"
+          }
+          failed=()
+          for pass in 1 2; do
+            if [ "$pass" = 1 ]; then sides="base head"; arms="1 2 3 4"; else sides="head base"; arms="4 3 2 1"; fi
+            for side in $sides; do
+              out="bench-out/accelerator-$side/pass$pass"
+              mkdir -p "$out"
+              py "$side" python -I bench/frameworks_perf.py --only graphql-core --out-dir "$out" \
+                || failed+=("graphql-core $side $pass")
+              py "$side" --with django python -I bench/frameworks_perf.py --only django-orm \
+                --out-dir "$out" || failed+=("django-orm $side $pass")
+            done
+            for arm in $arms; do
+              case $arm in
+                1) side=base; spec=$GRAPHEX_BASE ;;
+                2) side=head; spec=$GRAPHEX_BASE ;;
+                3) side=base; spec=$GRAPHEX_HEAD ;;
+                4) side=head; spec=$GRAPHEX_HEAD ;;
+              esac
+              out="bench-out/arm$arm/pass$pass"
+              mkdir -p "$out"
+              py "$side" --with "$spec" python -I bench/frameworks_perf.py --only django-graphex \
+                --out-dir "$out" || failed+=("django-graphex arm$arm $pass")
+              py "$side" --with "$spec" python -I bench/graphex_profile.py --out-dir "$out" \
+                || failed+=("graphex-profile arm$arm $pass")
+            done
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::failed: ${failed[*]}"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: bench-linux-ab-${{ github.run_id }}
           path: bench-out
           if-no-files-found: error
