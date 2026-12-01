@@ -29,22 +29,31 @@ resolver hands control back to Python.
 | The large query with a custom resolver on `Person.name` and `Pet.name` | about 1.5× |
 | Operations that cannot use the native path (introspection: every field has a resolver) | no faster, at most 1.5 % slower |
 
-**0.3.0.** Timed with and without `FastExecutor` in every framework; the full table, the
-commands and the limits are in [0.3.0 results](v0.3/results.md):
+**0.3.0.** Measured with and without `FastExecutor` in every framework
+([0.3.0 results](v0.3/results.md)); Linux x86-64, three GitHub-hosted runs, CPython 3.12.16, graphql-core 3.3.2.
+Each cell is the range over the three runs; a range marked * includes a reading with an arm whose IQR is
+above 10 %. The machines, the commands and the native flag are in [per framework](v0.3/results.md#per-framework):
 
-| Entry point | Large (5,000 persons) | Small (one person) |
-|-------------|----------------------:|-------------------:|
-| graphql-core `execute_sync` / `execute` (async) | 17.275× / 12.448× | 3.954× / 1.919× |
-| Ariadne `graphql_sync` / `graphql` (async) | 17.004× / 11.878× | 1.054× / 1.055× |
-| FastAPI, Litestar, Django (sync and async handlers) | 8.331–14.415× | 1.015–1.045× |
-| Strawberry, as shipped | 0.994× / 0.998× (no native path) | 0.998× / 1.014× |
-| django-graphex 4.4.0 (PyPI) | 0.995× (no native path) | 0.968× |
-| django-graphex with markers (PR #271, shipped in 4.5.0; measured on the PR branch) | 1.667× | 1.040× |
-| django-graphex with middleware scoping (PR #273, shipped in 4.5.0; measured at the PR's commit), playground | 1.103× | 1.000× |
+| Framework | Entry point | Large | Small | Mixed |
+|-----------|-------------|------:|------:|------:|
+| graphql-core | `execute_sync` / `execute` (async) | 18.60–23.35× / 12.05–14.44× | 3.93–4.26× / 2.67–3.16× | 9.21–10.49× / 7.38–8.34× |
+| Ariadne | `graphql_sync` / `graphql` (async) | 17.78–21.17× / 12.30–14.41× | 1.060–1.072× / 1.056–1.071× | 8.69–9.56× / 7.37–8.01× |
+| Strawberry, as shipped | `execute_sync` / `execute` (async) | 0.969–0.998× / 0.973–0.997× (no native path) | 0.991–0.995× / 0.993–0.994× | 0.978–0.996× / 0.978–1.000× |
+| Strawberry, markers applied by the harness: potential, not Strawberry's current behaviour | `execute_sync` / `execute` (async) | 16.13–17.92×* / 16.31–18.05× | 1.049–1.054× / 1.039–1.045× | 5.35–5.98× / 5.32–5.96× |
+| django-graphex 4.5.0 (PyPI), page size raised to 5,000 | `GraphQLView` | 1.754–1.877× | 1.036–1.041× | 1.754–1.903× |
+| FastAPI | `def` / `async def` | 11.35–13.72×* / 8.85–10.32× | 1.021–1.037× / 0.992–1.025×* | not measured |
+| Litestar | sync / async | 14.08–16.99× / 10.58–11.94× | 1.020–1.026× / 1.024–1.031× | not measured |
+| Django | sync view / async view | 11.18–11.96× / 8.80–9.57× | 1.045–1.047× / 1.035–1.049× | not measured |
 
-Small queries in web frameworks gain little because parsing and validation dominate. django-graphex gains little
-even with markers (the ORM and the view dominate). Its "PR" rows were measured on those PR branches, not on the
-4.5.0 package that ships them. The reason for each row is in
+**django-graphex page size.** The harness raises django-graphex's `DEFAULT_PAGE_SIZE` from 100 to 5,000 so the
+list returns all 5,000 persons, the same load as the other frameworks. A deployment with the default returns
+100 rows per page; at the default, an earlier batch
+([results](v0.3/results.md#earlier-batch-default-page-size)) read 1.564–1.660× on large.
+
+Small queries in web frameworks gain little because parsing and validation dominate. Strawberry gains nothing as
+shipped (up to 3 % slower on large, within the 5 % gate). django-graphex gains only 1.754–1.877× on large:
+the ORM and the view are the rest of the request. The Apple M3 Max table, and the django-graphex 4.4.0,
+PR #271 and PR #273 rows, are on the [results page](v0.3/results.md#per-framework). The reason for each row is in
 [Why each case gains, or not](v0.3/results.md#why-each-case-gains-or-not).
 
 !!! warning "Where the v0.1 numbers come from"

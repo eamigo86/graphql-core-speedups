@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from bench import _harness as harness
+from bench import frameworks_perf
 from bench.frameworks_perf import Report, ResultMismatch, machine_line
 
 
@@ -89,3 +90,25 @@ def test_cpu_brand_on_linux_falls_back_to_lscpu(monkeypatch: pytest.MonkeyPatch)
         harness, "_run", lambda *cmd: "Architecture: aarch64\nModel name:   Neoverse-N1\n"
     )
     assert harness._cpu_brand() == "Neoverse-N1"
+
+
+class _SetupCalled(Exception):
+    """Stops ``django_graphex`` once it has configured Django."""
+
+
+def test_django_graphex_pages_the_whole_large_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """django-graphex's default page size (100) would cut ``large`` to 100 of its persons.
+
+    The harness raises ``DEFAULT_PAGE_SIZE`` to the number of persons, so the list query returns
+    all of them, as in the other frameworks.
+    """
+    seen: dict[str, Any] = {}
+
+    def setup(*apps: str, **extra: Any) -> None:
+        seen.update(extra)
+        raise _SetupCalled
+
+    monkeypatch.setattr(frameworks_perf, "_django_setup", setup)
+    with pytest.raises(_SetupCalled):
+        frameworks_perf.django_graphex(Report("test", repeat=2, large=5000, packages=()))
+    assert seen["DJANGO_GRAPHEX"] == {"DEFAULT_PAGE_SIZE": 5000}

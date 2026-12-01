@@ -7,8 +7,10 @@
   on 4.4.0, not on the 4.5.0 package.
 - **Linux per-framework table:** the benchmark workflow gains a `frameworks` job that times every framework on
   one GitHub-hosted runner, and the 0.3.0 results page gains its table over three runs. It includes the first
-  measurement of django-graphex 4.5.0 from PyPI: 1.56–1.66× large. The framework header now names the CPU on
-  Linux.
+  measurement of django-graphex 4.5.0 from PyPI. The framework header now names the CPU on Linux.
+- **Framework benchmark pages django-graphex by the number of persons:** at its default page size
+  (`DEFAULT_PAGE_SIZE = 100`) the large query returned 100 of 5,000 persons. The per-framework tables now come
+  from one new Linux batch (three runs, django-graphex 4.5.0: 1.754–1.877× large).
 
 ## 0.3.0 (2026-11-30)
 

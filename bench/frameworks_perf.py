@@ -55,7 +55,9 @@ Notes on what is measured:
   ``GraphQLCoreConverter.from_resolver``) and
   on ``optimized_is_awaitable`` (``("is_awaitable", "builtins_not_awaitable")``).
 - django-graphex runs through the real ``GraphQLView`` with ``RequestFactory``, ``middleware=[]``,
-  default settings and models in in-memory SQLite: the whole request, ORM included.
+  default settings except ``DEFAULT_PAGE_SIZE`` and models in in-memory SQLite: the whole request,
+  ORM included. ``DEFAULT_PAGE_SIZE`` is raised from 100 to the ``large`` count, so the list returns
+  every person, as in the other frameworks; a deployment with the default returns 100 per page.
 - The web frameworks are timed through their test clients: the whole request, JSON included, with
   plain graphql-core inside the route.
 
@@ -711,7 +713,8 @@ def django_graphex(rep: Report) -> None:
     Args:
         rep: The report to fill.
     """
-    _django_setup("django_graphex")
+    # django-graphex pages lists by 100 by default; the other frameworks return every person.
+    _django_setup("django_graphex", DJANGO_GRAPHEX={"DEFAULT_PAGE_SIZE": rep.large})
     from django.db import connection, models
     from django.test import RequestFactory
     from django_graphex.core import ObjectType
