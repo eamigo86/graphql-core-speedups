@@ -2,12 +2,13 @@
 
 These figures are for 0.3.0. The 0.1.0 figures are in [v0.1 results](../v0.1/results.md).
 
-**Every framework was timed with and without `FastExecutor`: large responses gain 8–17× on the M3 Max (8.80–23.35× on
-Linux, [per framework](#per-framework)) where the native path applies, small web queries gain 1.015–1.056×, Strawberry and django-graphex 4.4.0 gained nothing as shipped,
-and even with markers django-graphex gains only 1.03–1.67× on the M3 Max at its default page size (1.754–1.877× on large
-on Linux with the page size raised to 5,000), because the ORM and the view dominate. With the
-middleware scoping of django-graphex PR #273 (shipped in 4.5.0, measured at the PR's commit), its playground gains 1.103× from
-`FastExecutor`; the larger part of the gain there, 1.431×, is django-graphex's own and needs no library.**
+**Every framework was timed with and without `FastExecutor`: large responses gain 8–17× on the M3 Max
+(8.80–23.35× on Linux, [per framework](#per-framework)) where the native path applies, small web queries gain
+1.015–1.056×, Strawberry and django-graphex 4.4.0 gained nothing as shipped, and even with markers django-graphex
+gains only 1.03–1.67× on the M3 Max at its default page size (1.754–1.877× on large on Linux with the page size
+raised to 5,000), because the ORM and the view dominate. With the middleware scoping of django-graphex PR #273
+(shipped in 4.5.0, measured at the PR's commit), its playground gains 1.103× from `FastExecutor`; the larger
+part of the gain there, 1.431×, is django-graphex's own and needs no library.**
 
 Speed-up = median without `FastExecutor` / median with it. "Native" is whether the native path ran
 (on large, `execute_field` calls drop from 95,001 to 1 for graphql-core; the exact counts per row are in the recorded files).
