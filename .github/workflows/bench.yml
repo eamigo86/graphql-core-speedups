@@ -174,8 +174,14 @@ jobs:
             if [ "$side" = base ]; then ref=$BASE_REF; else ref=$HEAD_REF; fi
             git worktree add --detach "../src-$side" "origin/$ref" 2>/dev/null \
               || git worktree add --detach "../src-$side" "$ref"
-            (cd "../src-$side" && uv build --wheel --out-dir "$GITHUB_WORKSPACE/dist-$side")
-            echo "accelerator $side: $ref $(git -C "../src-$side" rev-parse HEAD)" >> bench-out/arms.txt
+            # Refs older than the abi3-py312 feature build with their own default.
+            build_args=""
+            if grep -q 'abi3-py312' "../src-$side/crates/py/Cargo.toml"; then build_args=$MATURIN_PEP517_ARGS; fi
+            (cd "../src-$side" && MATURIN_PEP517_ARGS="$build_args" \
+              uv build --wheel --out-dir "$GITHUB_WORKSPACE/dist-$side")
+            echo "accelerator $side: $ref $(git -C "../src-$side" rev-parse HEAD)" \
+              "(MATURIN_PEP517_ARGS=${build_args:-default}; $(basename "$GITHUB_WORKSPACE/dist-$side"/*.whl))" \
+              >> bench-out/arms.txt
           done
           {
             echo "django-graphex base: $GRAPHEX_BASE"
