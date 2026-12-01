@@ -709,7 +709,16 @@ def _django_setup(*apps: str, **extra: Any) -> None:
             "USE_TZ": True,
             "ALLOWED_HOSTS": ["*"],
             "INSTALLED_APPS": ["django.contrib.contenttypes", *apps, "perfapp.Config"],
-            "DATABASES": {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}},
+            # A shared-cache in-memory database, the same in every Django case: the thread that
+            # ``sync_to_async`` uses (``django-orm``) sees the tables the main thread created,
+            # which a plain ``:memory:`` database (one per connection) would not.
+            "DATABASES": {
+                "default": {
+                    "ENGINE": "django.db.backends.sqlite3",
+                    "NAME": "file:perfapp?mode=memory&cache=shared",
+                    "OPTIONS": {"uri": True},
+                }
+            },
             "DEFAULT_AUTO_FIELD": "django.db.models.AutoField",
             **extra,
         }
@@ -1164,14 +1173,7 @@ def django_orm(rep: Report) -> None:
     Args:
         rep: The report to fill.
     """
-    # The shared-cache in-memory database lets the thread that ``sync_to_async`` uses see the
-    # tables the main thread created (a plain ``:memory:`` database is one per connection).
-    memory = {"ENGINE": "django.db.backends.sqlite3", "OPTIONS": {"uri": True}}
-    _django_setup(
-        ROOT_URLCONF="perfapp.urls",
-        MIDDLEWARE=[],
-        DATABASES={"default": {**memory, "NAME": "file:perfapp?mode=memory&cache=shared"}},
-    )
+    _django_setup(ROOT_URLCONF="perfapp.urls", MIDDLEWARE=[])
     from asgiref.sync import sync_to_async
     from django.db.models import Prefetch
 
@@ -1185,7 +1187,9 @@ def django_orm(rep: Report) -> None:
         """Load the root value: the people, or the first one, as the query asks."""
         if query == small_query.QUERY:
             return {"person": people.get(pk=first)}
-        return {"people": list(people)}
+        # ``.all()`` clones the queryset: evaluating ``people`` itself would fill its result cache
+        # once and serve every later request from memory.
+        return {"people": list(people.all())}
 
     # Django's ORM refuses to run on the event loop (SynchronousOnlyOperation).
     _django_web(rep, load, sync_to_async(load))
