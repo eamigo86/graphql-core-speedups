@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Walk remembers the Mapping check for several types:** the native walk now keeps the
+  `isinstance(source, Mapping)` answer for each object type it meets in an execution (up to 16) instead of only
+  the last one, so queries that alternate between types stop paying the Python-level check on every object.
 - **Docs only:** the django-graphex pages now point at django-graphex 4.5.0, which ships the markers (PR #271)
   and the middleware scoping (PR #273). The figures are unchanged: they were measured on those PR branches and
   on 4.4.0, not on the 4.5.0 package.
