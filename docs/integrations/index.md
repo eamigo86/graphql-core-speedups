@@ -35,17 +35,17 @@ That has two consequences:
 
 ## Overview
 
-| Library | Entry point | Native path, 0.1.x (released) | Native path, 0.2.0 | Measured, 0.3.0 (Linux, range over three runs) | Web frameworks |
+| Library | Entry point | Native path, 0.1.x (released) | Native path, 0.2.0 | Measured, 0.3.1 (Linux, range over three runs) | Web frameworks |
 |---------|-------------|-------------------------------|---------------------------------|------------------------------|----------------|
-| [graphql-core](graphql-core.md) 3.3.1, 3.3.2 | `executor_class=FastExecutor` | **yes**, `execute_sync` / `graphql_sync` only | **yes**, sync and async (`graphql`, `execute`) | native; large 20.86–22.40× sync, 10.81–14.25× async | [Django, FastAPI, Litestar](web-frameworks.md) |
-| [django-graphex](django-graphex.md) 4.5.0 | `GraphQLView.as_view(executor_class=FastExecutor)` | no | no: 4.4.0 and earlier have no markers; 4.5.0 adds them (PR #271) | 4.5.0 from PyPI, page size raised to 5,000: native (`execute_field` 100,002 → 1), 1.72–2.00× large; about half of its request with `FastExecutor` is the ORM ([why](../v0.3/results.md#where-django-graphexs-request-goes)). 4.4.0 (M3 Max): no native path, 0.995× large | Django only |
-| [Strawberry](strawberry.md) 0.341.3 | `execution_context_class=Fast`, a `FastExecutor` combined with Strawberry's context | no | no: its hook and basic-field resolvers are unmarked | no native path as shipped: 1.005–1.014× large (sync), 0.998–1.006× (async), within noise | [Django, FastAPI, Litestar](web-frameworks.md) |
-| [Ariadne](ariadne.md) 1.1.1 | `graphql_sync(..., execution_context_class=FastExecutor)` | **yes**, `graphql_sync` only | **yes**, `graphql_sync`, the async `graphql()` and the ASGI `GraphQL` app | native; large 18.06–20.21×* sync, 9.98–14.23× async | [Django, FastAPI, Litestar](web-frameworks.md) |
+| [graphql-core](graphql-core.md) 3.3.1, 3.3.2 | `executor_class=FastExecutor` | **yes**, `execute_sync` / `graphql_sync` only | **yes**, sync and async (`graphql`, `execute`) | native; large 30.35–33.20× sync, 17.55–18.40× async | [Django, FastAPI, Litestar](web-frameworks.md) |
+| [django-graphex](django-graphex.md) 4.6.0 | `GraphQLView.as_view(executor_class=FastExecutor)` | no | no: 4.4.0 and earlier have no markers; 4.5.0 adds them (PR #271) | 4.6.0 from PyPI, page size raised to 5,000: native (`execute_field` 100,002 → 1), 2.14–2.33× large; about two thirds of its request with `FastExecutor` is the ORM ([why](../v0.3/results.md#where-django-graphexs-request-goes)). 4.4.0 (M3 Max): no native path, 0.995× large | Django only |
+| [Strawberry](strawberry.md) 0.341.3 | `execution_context_class=Fast`, a `FastExecutor` combined with Strawberry's context | no | no: its hook and basic-field resolvers are unmarked | no native path as shipped: 0.994–1.005× large (sync), 0.993–0.994× (async), within noise | [Django, FastAPI, Litestar](web-frameworks.md) |
+| [Ariadne](ariadne.md) 1.1.1 | `graphql_sync(..., execution_context_class=FastExecutor)` | **yes**, `graphql_sync` only | **yes**, `graphql_sync`, the async `graphql()` and the ASGI `GraphQL` app | native; large 24.86–29.04× sync, 15.64–16.14× async | [Django, FastAPI, Litestar](web-frameworks.md) |
 | [Graphene](graphene.md) 3.4.3 | none | not compatible: needs graphql-core `<3.3` | not compatible | not compatible; not timed | none |
 
 "Native path" means the observed outcome: `FastExecutor` kept the native path and graphql-core's
 `execute_field` ran once instead of once per field. Results were identical to plain execution in every case,
-in both versions. The 0.3.0 column is a timed measurement on Linux x86-64 (three GitHub-hosted runs, range over the runs;
+in both versions. The 0.3.1 column is a timed measurement on Linux x86-64 (three GitHub-hosted runs of one batch with graphql-core-speedups 0.3.1, range over the runs;
 django-graphex paged by 5,000 persons instead of its default 100); its figures are in
 [0.3.0 results](../v0.3/results.md#per-framework), with the M3 Max table.
 

@@ -29,22 +29,23 @@ resolver hands control back to Python.
 | The large query with a custom resolver on `Person.name` and `Pet.name` | about 1.5× |
 | Operations that cannot use the native path (introspection: every field has a resolver) | no faster, at most 1.5 % slower |
 
-**0.3.0.** Measured with and without `FastExecutor` in every framework
-([0.3.0 results](v0.3/results.md)); Linux x86-64, three GitHub-hosted runs, CPython 3.12.16, graphql-core 3.3.2.
+**0.3.1.** Measured with and without `FastExecutor` in every framework
+([0.3.1 results](v0.3/results.md#per-framework)); Linux x86-64, three GitHub-hosted runs of one batch (graphql-core-speedups 0.3.1,
+django-graphex 4.6.0), CPython 3.12.16, graphql-core 3.3.2.
 Each cell is the range over the three runs; a range marked * includes a reading with an arm whose IQR is
 above 10 %. The machines, the commands and the native flag are in [per framework](v0.3/results.md#per-framework):
 
 | Framework | Data | Entry point | Large | Small | Mixed |
 |-----------|------|-------------|------:|------:|------:|
-| graphql-core | in memory | `execute_sync` / `execute` (async) | 20.86–22.40× / 10.81–14.25× | 3.93–4.39× / 2.71–3.07× | 7.86–11.09× / 6.50–8.52× |
-| Ariadne | in memory | `graphql_sync` / `graphql` (async) | 18.06–20.21×* / 9.98–14.23× | 1.064–1.067× / 1.067–1.072× | 8.80–9.78× / 6.64–8.27× |
-| Strawberry, as shipped | in memory | `execute_sync` / `execute` (async) | 1.005–1.014× / 0.998–1.006× (no native path) | 0.997–0.999× / 0.990–0.996× | 1.001–1.006× / 0.991–1.001× |
-| Strawberry, markers applied by the harness: potential, not Strawberry's current behaviour | in memory | `execute_sync` / `execute` (async) | 14.55–18.69×* / 15.54–18.35×* | 1.048–1.063× / 1.039–1.054× | 5.46–5.92× / 5.48–5.87× |
-| FastAPI | in memory | `def` / `async def` | 11.92–12.82×* / 8.91–10.04× | 0.966–1.021× / 1.004–1.033×* | not measured |
-| Litestar | in memory | sync / async | 14.95–16.37× / 10.36–11.44× | 1.012–1.020× / 1.025–1.037× | not measured |
-| Django | in memory | sync view / async view | 10.99–11.48× / 8.22–9.10× | 1.044–1.053× / 1.030–1.032× | not measured |
-| Django + ORM (control) | ORM | sync view / async view | 2.28–2.49×* / 1.97–2.41×* | 1.026–1.034× / 1.004–1.036× | not measured |
-| django-graphex 4.5.0 (PyPI), page size raised to 5,000 | ORM | `GraphQLView` | 1.72–2.00× | 1.035–1.043× | 1.745–1.960×* |
+| graphql-core | in memory | `execute_sync` / `execute` (async) | 30.35–33.20× / 17.55–18.40× | 3.89–4.11× / 2.64–3.10× | 11.75–11.97× / 9.43–9.58× |
+| Ariadne | in memory | `graphql_sync` / `graphql` (async) | 24.86–29.04× / 15.64–16.14× | 1.058–1.063× / 1.055–1.068× | 10.41–10.95× / 8.48–8.91× |
+| Strawberry, as shipped | in memory | `execute_sync` / `execute` (async) | 0.994–1.005× / 0.993–0.994× (no native path) | 0.998–1.007× / 0.993–1.002× | 0.998–1.003× / 0.992–1.000× |
+| Strawberry, markers applied by the harness: potential, not Strawberry's current behaviour | in memory | `execute_sync` / `execute` (async) | 15.13–17.73× / 14.48–17.57× | 1.036–1.053× / 1.043–1.048× | 5.46–5.94× / 5.43–5.91× |
+| FastAPI | in memory | `def` / `async def` | 14.29–16.49×* / 10.58–12.19× | 1.012–1.024× / 0.985–1.055×* | not measured |
+| Litestar | in memory | sync / async | 20.62–22.78× / 14.02–14.31× | 1.020–1.023× / 1.027–1.037× | not measured |
+| Django | in memory | sync view / async view | 12.91–13.67× / 9.55–10.76× | 1.044–1.046× / 1.030–1.045× | not measured |
+| Django + ORM (control) | ORM | sync view / async view | 2.43–2.57× / 2.45–2.61× | 1.029–1.033× / 1.026–1.047× | not measured |
+| django-graphex 4.6.0 (PyPI), page size raised to 5,000 | ORM | `GraphQLView` | 2.14–2.33× | 1.039–1.046× | 2.12–2.32× |
 
 Data: "in memory" is no ORM; "ORM" is loaded from in-memory SQLite on every request.
 
@@ -54,10 +55,10 @@ list returns all 5,000 persons, the same load as the other frameworks. A deploym
 ([results](v0.3/results.md#earlier-batch-default-page-size)) read 1.564–1.660× on large.
 
 Small queries in web frameworks gain little because parsing and validation dominate. Strawberry gains nothing as
-shipped (0.990–1.014×, within noise). Django gains 8.22–11.48× on large with in-memory data but the Django + ORM
-control only 1.97–2.49×: loading 5,000 persons through the ORM costs 124.7–214.1 ms without `FastExecutor` and
-119.0–205.2 ms with it, which `FastExecutor` does not touch. django-graphex gains 1.72–2.00× on large, bounded by the same ORM load: with `FastExecutor`,
-about half of its request is the ORM
+shipped (0.992–1.007×, within noise). Django gains 9.55–13.67× on large with in-memory data but the Django + ORM
+control only 2.43–2.61×: loading 5,000 persons through the ORM costs 154.9–205.6 ms without `FastExecutor` and
+151.1–197.9 ms with it, which `FastExecutor` does not touch. django-graphex gains 2.14–2.33× on large, bounded by the same ORM load: with `FastExecutor`,
+about two thirds of its request is the ORM
 ([profile](v0.3/results.md#where-django-graphexs-request-goes)). The Apple M3 Max table, and the django-graphex 4.4.0,
 PR #271 and PR #273 rows, are on the [results page](v0.3/results.md#per-framework). The reason for each row is in
 [Why each case gains, or not](v0.3/results.md#why-each-case-gains-or-not).
