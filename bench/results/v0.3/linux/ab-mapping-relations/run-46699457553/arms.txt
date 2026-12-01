@@ -1,0 +1,9 @@
+accelerator base: d7695ffece308409aab7f36cde0159e7bb5a2ecb d7695ffece308409aab7f36cde0159e7bb5a2ecb
+accelerator head: f73976c882952c9fc621e035e23326fa7713ad2d f73976c882952c9fc621e035e23326fa7713ad2d
+django-graphex base: django-graphex @ git+https://github.com/eamigo86/django-graphex@2207c7ddd8589a04a75d7725b0aea99314ec5580
+django-graphex head: django-graphex @ git+https://github.com/eamigo86/django-graphex@efaeb40460c3598037d317070e97e1bd2918d8e1
+harness: d70ad6275c30654bd49304ef86ba3755ae02ae97
+arm 1: accelerator base + django-graphex base
+arm 2: accelerator head + django-graphex base
+arm 3: accelerator base + django-graphex head
+arm 4: accelerator head + django-graphex head

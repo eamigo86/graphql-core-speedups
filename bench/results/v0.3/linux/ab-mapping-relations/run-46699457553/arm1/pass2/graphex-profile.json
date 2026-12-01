@@ -1,0 +1,114 @@
+{
+  "repeat": 11,
+  "large": 5000,
+  "environment": {
+    "python_version": "3.12.16",
+    "python_implementation": "CPython",
+    "python_compiler": "Clang 23.1.3 ",
+    "python_sys_version": "3.12.16 (main, Nov 24 2026, 16:58:06) [Clang 23.1.3 ]",
+    "os": "Linux",
+    "os_release": "7.0.0-1020-azure",
+    "macos_version": null,
+    "machine": "x86_64",
+    "cpu_brand": "AMD EPYC 9V45 96-Core Processor",
+    "cpu_count": 4,
+    "memory_bytes": 16759431168,
+    "power_source": null,
+    "graphql_core_version": "3.3.2",
+    "graphql_core_source": "index",
+    "graphql_file": "/home/runner/work/_temp/setup-uv-cache/archive-v0/OAuLH5cZhphGepx9/lib/python3.12/site-packages/graphql/__init__.py",
+    "timestamp_utc": "2026-12-01T17:34:36.535287+00:00",
+    "packages": {
+      "graphql-core-speedups": "0.3.0 (file:///home/runner/work/graphql-core-speedups/graphql-core-speedups/dist-base/graphql_core_speedups-0.3.0-cp312-abi3-linux_x86_64.whl)",
+      "django-graphex": "4.5.0 (https://github.com/eamigo86/django-graphex@2207c7ddd8589a04a75d7725b0aea99314ec5580)",
+      "django": "6.1.3 (index)"
+    },
+    "speedups_git_sha": "d70ad6275c30654bd49304ef86ba3755ae02ae97",
+    "speedups_git_dirty": false,
+    "native_extension": true
+  },
+  "arms": {
+    "without": {
+      "total_ms": 374.430782,
+      "phases": {
+        "orm": {
+          "ms": 110.055342,
+          "pct": 29.392706820776286,
+          "calls": 4
+        },
+        "parse": {
+          "ms": 0.0,
+          "pct": 0.0,
+          "calls": 0
+        },
+        "validate": {
+          "ms": 0.0,
+          "pct": 0.0,
+          "calls": 0
+        },
+        "execute": {
+          "ms": 254.370049,
+          "pct": 67.93513280112744,
+          "calls": 1
+        },
+        "json": {
+          "ms": 7.556028,
+          "pct": 2.0180039578049436,
+          "calls": 1
+        },
+        "other": {
+          "ms": 1.737319,
+          "pct": 0.46398936292582915,
+          "calls": 0
+        }
+      },
+      "plain_ms": 371.307362,
+      "inflation": 1.008411952790745,
+      "execute_field": {
+        "plain": 100002,
+        "instrumented": 100002
+      }
+    },
+    "with": {
+      "total_ms": 206.406404,
+      "phases": {
+        "orm": {
+          "ms": 108.352279,
+          "pct": 52.49463044760956,
+          "calls": 4
+        },
+        "parse": {
+          "ms": 0.0,
+          "pct": 0.0,
+          "calls": 0
+        },
+        "validate": {
+          "ms": 0.0,
+          "pct": 0.0,
+          "calls": 0
+        },
+        "execute": {
+          "ms": 91.017869,
+          "pct": 44.096436562113645,
+          "calls": 1
+        },
+        "json": {
+          "ms": 7.374735,
+          "pct": 3.5729196658064932,
+          "calls": 1
+        },
+        "other": {
+          "ms": 2.187776,
+          "pct": 1.059936105470836,
+          "calls": 0
+        }
+      },
+      "plain_ms": 207.325005,
+      "inflation": 0.995569270575925,
+      "execute_field": {
+        "plain": 1,
+        "instrumented": 1
+      }
+    }
+  }
+}

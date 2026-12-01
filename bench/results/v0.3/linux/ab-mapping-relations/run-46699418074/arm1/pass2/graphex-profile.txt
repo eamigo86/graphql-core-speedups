@@ -1,0 +1,24 @@
+graphex-profile: one django-graphex view call, large = 5000 persons, repeat 11 (after one warm-up), phases exclusive of each other
+python 3.12.16, Intel(R) Xeon(R) 6975P-C (4 cpus), Linux 7.0.0-1018-aws
+speedups git d70ad6275c30654bd49304ef86ba3755ae02ae97, native extension: True
+graphql-core 3.3.2 (index)
+graphql-core-speedups: 0.3.0 (file:///home/runner/work/graphql-core-speedups/graphql-core-speedups/dist-base/graphql_core_speedups-0.3.0-cp312-abi3-linux_x86_64.whl)
+django-graphex: 4.5.0 (https://github.com/eamigo86/django-graphex@2207c7ddd8589a04a75d7725b0aea99314ec5580)
+django: 6.1.3 (index)
+ms and % are medians over the calls; calls is the median count of calls of the phase
+(per view call). Medians of the parts do not add up exactly to the median total.
+parse and validate read 0 calls where django-graphex's document cache serves them.
+
+| phase | without ms | without % | without calls | with ms | with % | with calls |
+|---|---|---|---|---|---|---|
+| orm | 151.775 | 26.9 | 4 | 148.618 | 50.4 | 4 |
+| parse | 0.000 | 0.0 | 0 | 0.000 | 0.0 | 0 |
+| validate | 0.000 | 0.0 | 0 | 0.000 | 0.0 | 0 |
+| execute | 405.532 | 71.9 | 1 | 134.066 | 45.4 | 1 |
+| json | 9.619 | 1.7 | 1 | 9.439 | 3.2 | 1 |
+| other | 2.943 | 0.5 | 0 | 3.354 | 1.1 | 0 |
+| **total (instrumented)** | 564.000 | 100.0 | | 295.058 | 100.0 | |
+| total, timers off | 553.692 | | | 292.418 | | |
+| instrumentation inflation | 1.019x | | | 1.009x | | |
+
+execute_field calls, timers off -> on: without 100002 -> 100002, with 1 -> 1

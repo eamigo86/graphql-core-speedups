@@ -1,0 +1,16 @@
+django-graphex: with and without FastExecutor, interleaved in one process, repeat 21, large = 5000 persons
+python 3.12.16, Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz (4 cpus), Linux 7.0.0-1020-azure
+speedups git d70ad6275c30654bd49304ef86ba3755ae02ae97, native extension: True
+graphql-core 3.3.2 (index)
+graphql-core-speedups: 0.3.0 (file:///home/runner/work/graphql-core-speedups/graphql-core-speedups/dist-head/graphql_core_speedups-0.3.0-cp312-abi3-linux_x86_64.whl)
+django-graphex: 4.5.0 (https://github.com/eamigo86/django-graphex@2207c7ddd8589a04a75d7725b0aea99314ec5580)
+django: 6.1.3 (index)
+speed-up = without median / with median; control = the with arm against itself
+(the noise floor of the pairing: it should read 1.000x)
+
+| variant | workload | without median | with median | speed-up | without IQR % | with IQR % | control | execute_field without -> with | native |
+|---|---|---|---|---|---|---|---|---|---|
+| GraphQLView (RequestFactory) | large | 699.260 ms | 372.842 ms | 1.875× | 1.8 | 5.1 | 1.002× | 100002 -> 1 | True |
+| GraphQLView (RequestFactory) | small | 3.379 ms | 3.245 ms | 1.041× | 1.8 | 3.6 | 0.998× | 21 -> 1 | True |
+| GraphQLView (RequestFactory) | mixed | 705.001 ms | 375.852 ms | 1.876× | 2.9 | 5.8 | 1.004× | 100002 -> 1 | True |
+
