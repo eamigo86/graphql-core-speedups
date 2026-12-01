@@ -104,6 +104,9 @@ jobs:
           run fastapi --with fastapi --with httpx || failed+=(fastapi)
           run litestar --with litestar --with httpx || failed+=(litestar)
           run django --with django || failed+=(django)
+          run django-orm --with django || failed+=(django-orm)
+          uv run --no-project -q --python 3.12 --with dist/*.whl --with "$GRAPHEX_SPEC" \
+            python -I bench/graphex_profile.py --out-dir bench-out || failed+=(graphex-profile)
           if [ "${#failed[@]}" -gt 0 ]; then
             echo "::error::failed: ${failed[*]}"
             exit 1
