@@ -55,8 +55,8 @@ list returns all 5,000 persons, the same load as the other frameworks. A deploym
 
 Small queries in web frameworks gain little because parsing and validation dominate. Strawberry gains nothing as
 shipped (0.990–1.014×, within noise). Django gains 8.22–11.48× on large with in-memory data but the Django + ORM
-control only 1.97–2.49×: loading 5,000 persons through the ORM costs 119.0–214.1 ms, the same with and without
-`FastExecutor`. django-graphex gains 1.72–2.00× on large, bounded by the same ORM load: with `FastExecutor`,
+control only 1.97–2.49×: loading 5,000 persons through the ORM costs 124.7–214.1 ms without `FastExecutor` and
+119.0–205.2 ms with it, which `FastExecutor` does not touch. django-graphex gains 1.72–2.00× on large, bounded by the same ORM load: with `FastExecutor`,
 about half of its request is the ORM
 ([profile](v0.3/results.md#where-django-graphexs-request-goes)). The Apple M3 Max table, and the django-graphex 4.4.0,
 PR #271 and PR #273 rows, are on the [results page](v0.3/results.md#per-framework). The reason for each row is in

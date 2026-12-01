@@ -401,7 +401,7 @@ Reading (inference, not measured directly): with `FastExecutor`, about half of d
 ORM, comparable to the control's 119.0–205.2 ms ORM load. Most of the rest is `execute`, which includes
 django-graphex's resolvers: the in-memory Django request with `FastExecutor` is 16.3–33.3 ms in total, so most of
 the 120.0–187.4 ms of `execute` is django-graphex's own unmarked resolvers (per person: the four relations,
-`petSet` and its `results`, 30,002 resolver calls per request) rather than the native walk. `json.dumps` is
+`petSet` and its `results`) rather than the native walk. `json.dumps` is
 3–4 %. The next levers are therefore django-graphex's relation resolvers (marking them or making them native-readable),
 then the ORM's model instantiation; a faster JSON encoder or JSON-bytes output would save at most the 11–15 ms of
 `json`.
