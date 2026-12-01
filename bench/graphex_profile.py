@@ -10,19 +10,19 @@ code, the response):
 - ``orm``: ``QuerySet._fetch_all`` (SQL, model instantiation, prefetch), ``count`` and ``exists``,
   at the queryset level.
 - ``parse``, ``validate``: graphql-core's, patched where the view looks them up.
-- ``execute``: the operation execution (graphql-core's or the accelerator's).
-- ``graphex_resolvers``: every ``field.resolve`` of the schema except graphql-core's own
-  ``default_field_resolver`` (wrapping that one would make the field leave the native path; its
-  time stays in ``execute``). The wrapper keeps the
-  ``__graphql_speedups__`` marker (``functools.wraps`` copies it), so marked resolvers are read
-  natively and never called; the run checks the ``execute_field`` counts did not change.
+- ``execute``: the operation execution (graphql-core's or the accelerator's), including the
+  django-graphex resolvers it calls, minus the ORM work they trigger.
 - ``json``: ``json.dumps``, which the view calls (the standard library one).
 
+The resolvers are not timed separately. Wrapping django-graphex's unmarked resolvers (the
+relations, ``petSet`` and the list ``results``) added about 70 ms to the request in both arms,
+about 2.4 µs per call, while the same wrapper on the marked resolvers cost about 0.1 µs per call:
+wrapping them changes django-graphex's own work (the ``orm`` phase went from 4 queryset
+evaluations per request to 10,004), so timing them that way would measure something else. The
+django-graphex layer is read from the ``django-orm`` control of ``frameworks_perf.py``.
+
 Each round times the view uninstrumented and instrumented, interleaved in one process, so the
-report gives the timer's inflation next to the phases. The resolver wrappers cannot be undone
-between calls (a FastExecutor plan snapshots ``field.resolve``), so the uninstrumented calls still
-go through inert wrappers: the inflation is a lower bound, short by one pass-through call per
-resolver call. From the repo root::
+report gives the timers' inflation next to the phases. From the repo root::
 
     uv run --no-project -q --python 3.12 --with $PWD --with django-graphex \
         python -I bench/graphex_profile.py --out-dir DIR [--large N] [--repeat N]
@@ -47,7 +47,6 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # python -I drops the cwd
 
-from graphql import default_field_resolver
 from graphql_core_speedups import FastExecutor
 
 from bench.frameworks_perf import (
@@ -58,7 +57,7 @@ from bench.frameworks_perf import (
     native_probe,
 )
 
-PHASES = ("orm", "parse", "validate", "execute", "graphex_resolvers", "json", "other")
+PHASES = ("orm", "parse", "validate", "execute", "json", "other")
 """Reported phases, in the order of the table; ``other`` is derived."""
 
 
@@ -146,31 +145,12 @@ def summarize(samples: list[dict[str, Any]], phases: tuple[str, ...] = PHASES) -
     return out
 
 
-def wrap_resolvers(timer: PhaseTimer, schema: Any) -> None:
-    """Wrap the django-graphex resolvers of a schema in ``graphex_resolvers`` timers, for good.
-
-    FastExecutor plans snapshot ``field.resolve`` the first time a document runs, and a field
-    whose resolver is no longer the snapshot leaves the native path. So the wrappers go in before
-    anything executes and stay; ``timer.enabled`` makes them inert for the uninstrumented calls.
-
-    Args:
-        timer: The timer that records the phases.
-        schema: The django-graphex schema whose resolvers are wrapped.
-    """
-    for gtype in schema.graphql_schema.type_map.values():
-        for field in getattr(gtype, "fields", {}).values():
-            # graphql-core's own default resolver is not django-graphex's, and wrapping it would
-            # make the field "not stock" for FastExecutor (it would leave the native path).
-            if field.resolve is not None and field.resolve is not default_field_resolver:
-                field.resolve = timer.wrap("graphex_resolvers", field.resolve)
-
-
 @contextmanager
 def instrumented(timer: PhaseTimer):
     """Time the phases of the django-graphex request, and undo it on exit.
 
     Patches the ORM, parse, validate, execute and ``json.dumps`` where the view finds them and
-    enables the timer (the resolvers are wrapped by ``wrap_resolvers``).
+    enables the timer.
 
     Args:
         timer: The timer that records the phases.
@@ -241,8 +221,7 @@ def render(env: dict[str, Any], repeat: int, large: int, arms: dict[str, Any]) -
     lines += [
         f"| **total (instrumented)** | {without['total_ms']:.3f} | 100.0 | | "
         f"{with_['total_ms']:.3f} | 100.0 | |",
-        "| total, timers off (resolver wrappers inert) "
-        f"| {without['plain_ms']:.3f} | | | {with_['plain_ms']:.3f} | | |",
+        f"| total, timers off | {without['plain_ms']:.3f} | | | {with_['plain_ms']:.3f} | | |",
         f"| instrumentation inflation | {without['inflation']:.3f}x | | | "
         f"{with_['inflation']:.3f}x | | |",
         "",
@@ -278,8 +257,6 @@ def main(argv: list[str] | None = None) -> int:
         ),
     }
     timer = PhaseTimer()
-    wrap_resolvers(timer, schema)
-    timer.enabled = False
 
     def call(view: Any, request: Any) -> int:
         """Time one ``view(request)`` call in nanoseconds."""
