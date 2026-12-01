@@ -5,6 +5,10 @@
 - **Docs only:** the django-graphex pages now point at django-graphex 4.5.0, which ships the markers (PR #271)
   and the middleware scoping (PR #273). The figures are unchanged: they were measured on those PR branches and
   on 4.4.0, not on the 4.5.0 package.
+- **Linux per-framework table:** the benchmark workflow gains a `frameworks` job that times every framework on
+  one GitHub-hosted runner, and the 0.3.0 results page gains its table over three runs. It includes the first
+  measurement of django-graphex 4.5.0 from PyPI: 1.56–1.66× large. The framework header now names the CPU on
+  Linux.
 
 ## 0.3.0 (2026-11-30)
 

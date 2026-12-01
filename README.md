@@ -47,7 +47,9 @@ those PR branches, not on the 4.5.0 package. The reason for each row is in
 - **Ranges, one machine.** The released ranges span the v0.1 runs: three of the large and small cases, two of the
   others, each interleaved with plain graphql-core in the same process. All of them ran on one Apple M3 Max
   with CPython 3.12.11. On Linux x86-64 (three GitHub-hosted runners, CPython 3.12.16) the same cases gave
-  14.7–18.0× (large), 4.3–4.6× (small) and about 1.5× (mixed); see the results page.
+  14.7–18.0× (large), 4.3–4.6× (small) and about 1.5× (mixed); see the results page. The 0.3.0 framework table
+  has a Linux version too, over three GitHub-hosted runs, with django-graphex 4.5.0 from PyPI at 1.56–1.66×
+  large ([Linux, per framework](docs/v0.3/results.md#per-framework)).
 - **Not 15×.** The spike prototype once measured 15.67× on the large response. The same prototype code
   measures 13.7–13.8× in a later session, so that figure was session variance.
 - **Mixed schemas.** In 0.1.x, custom resolvers on just two fields (`Person.name`, `Pet.name`) brought the
