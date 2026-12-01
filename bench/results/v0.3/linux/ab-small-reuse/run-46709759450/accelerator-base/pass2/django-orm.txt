@@ -1,0 +1,16 @@
+django-orm: with and without FastExecutor, interleaved in one process, repeat 21, large = 5000 persons
+python 3.12.16, AMD EPYC 9V45 96-Core Processor (4 cpus), Linux 7.0.0-1020-azure
+speedups git 3fde47c34db1bda2e5ccdb253132da7efc2b7c20, native extension: True
+graphql-core 3.3.2 (index)
+graphql-core-speedups: 0.3.0 (file:///home/runner/work/graphql-core-speedups/graphql-core-speedups/dist-base/graphql_core_speedups-0.3.0-cp312-abi3-linux_x86_64.whl)
+django: 6.1.3 (index)
+speed-up = without median / with median; control = the with arm against itself
+(the noise floor of the pairing: it should read 1.000x)
+
+| variant | workload | without median | with median | speed-up | without IQR % | with IQR % | control | execute_field without -> with | native |
+|---|---|---|---|---|---|---|---|---|---|
+| sync view + graphql_sync | large | 354.010 ms | 177.662 ms | 1.993× | 8.7 | 13.6 | 1.014× | 95001 -> 1 | True |
+| async view + graphql | large | 384.140 ms | 206.396 ms | 1.861× | 4.9 | 15.1 | 0.938× | 95001 -> 1 | True |
+| sync view + graphql_sync | small | 1.432 ms | 1.390 ms | 1.031× | 2.4 | 2.5 | 0.998× | 17 -> 1 | True |
+| async view + graphql | small | 1.663 ms | 1.609 ms | 1.033× | 11.9 | 8.6 | 0.962× | 17 -> 1 | True |
+

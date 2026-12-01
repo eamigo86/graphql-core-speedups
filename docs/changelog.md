@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A/B job builds older refs and runs `bench.compare`:** the benchmark workflow's `ab` job now times
+  `bench.compare` cases for each accelerator build (`ab_compare_cases`), skips the repeated django-graphex arms
+  when both specs are equal, and builds refs that predate the `abi3-py312` feature with their own default. Its
+  first use measures PR #15's identity-key change on one runner: 1.022–1.031× faster on `small` (one document
+  reused), 1.000–1.018× on `small-fresh`, not measurable end to end (see the 0.3 results).
+
 ## 0.3.1 (2026-12-01)
 
 A patch release: one library change (below); everything else is docs, benchmark harness, recorded results and CI.

@@ -271,7 +271,19 @@ and `headroom-large.txt` from the same runs).
   MISS, as on the M3 Max.
 - **Shared runners.** Absolute medians differ by up to 2× between runners (`small` plain 54 µs on the EPYC
   9V45 runners, 109 µs on the EPYC 7763 one); only the speed-ups within one run compare. The small-query
-  change of `80b0238` (the document's identity key built once per execution) cannot be resolved here.
+  change of `80b0238` (the document's identity key built once per execution) cannot be resolved from these
+  runs; it is measured on its own below.
+- **The identity-key change (`80b0238`, PR #15), A/B on one runner.** Three runs of the benchmark workflow's
+  `ab` job ([46709759450](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46709759450),
+  [46709777807](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46709777807),
+  [46709802511](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46709802511); AMD EPYC 9V45,
+  9V74 and 7763) built the accelerator at its parent `9030ea3` and at `84a3b60` (both the cp312-abi3 build) and
+  timed them in one process each, interleaved on one runner, twice in reversed order. Every pair answered
+  identically; control arms read 0.938–1.060×. With the change, `FastExecutor` ran 1.022–1.031× faster on
+  `bench.compare`'s `small` (one document reused) and 1.000–1.018× on `small-fresh` (parsed on every call);
+  end to end it is not measurable (Django + ORM small 0.985–1.007×, graphql-core small 0.995–1.025×). The
+  large cases moved by 1.01–1.38× between runs, which is runner drift rather than this change. Sources:
+  `bench/results/v0.3/linux/ab-small-reuse/run-*/`.
 
 ### Per framework
 
