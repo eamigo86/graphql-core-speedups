@@ -27,6 +27,7 @@ change. ``--repeat`` defaults to 21; ``--large`` is the number of persons of ``l
     $RUN --with fastapi --with httpx python -I bench/frameworks_perf.py --only fastapi
     $RUN --with litestar --with httpx python -I bench/frameworks_perf.py --only litestar
     $RUN --with django python -I bench/frameworks_perf.py --only django
+    $RUN --with django python -I bench/frameworks_perf.py --only django-orm
 
 ``graphene`` only writes the incompatibility note (it pins ``graphql-core<3.3``): it is not timed.
 
@@ -58,6 +59,13 @@ Notes on what is measured:
   default settings except ``DEFAULT_PAGE_SIZE`` and models in in-memory SQLite: the whole request,
   ORM included. ``DEFAULT_PAGE_SIZE`` is raised from 100 to the ``large`` count, so the list returns
   every person, as in the other frameworks; a deployment with the default returns 100 per page.
+- django-orm is the control of django-graphex: the ``django`` views (sync view + ``graphql_sync``,
+  async view + ``graphql``, ``JsonResponse``, the shared schema and queries) over the same models
+  and rows as django-graphex, with the root value loaded from the database on every request
+  (``select_related`` plus ``Prefetch("pet_set", to_attr="pets")``, in ``sync_to_async`` for the
+  async view). Pet's reverse accessor is ``pet_set`` in both cases (django-graphex exposes it as
+  ``petSet``), so the ORM case can prefetch into a plain ``pets`` list. It differs from ``django``
+  only in where the data comes from, and has no ``mixed`` workload, like ``django``.
 - The web frameworks are timed through their test clients: the whole request, JSON included, with
   plain graphql-core inside the route.
 
@@ -685,7 +693,7 @@ def _django_setup(*apps: str, **extra: Any) -> None:
 
     Args:
         *apps: Installed apps besides ``contenttypes`` (a ``perfapp.Config`` entry is added).
-        **extra: More settings.
+        **extra: More settings (they replace the defaults of the same name).
     """
     import django
     from django.apps import AppConfig
@@ -696,33 +704,43 @@ def _django_setup(*apps: str, **extra: Any) -> None:
     module.Config = type("Config", (AppConfig,), {"name": "perfapp", "path": "."})
     sys.modules["perfapp"] = module
     settings.configure(
-        SECRET_KEY="x",
-        USE_TZ=True,
-        ALLOWED_HOSTS=["*"],
-        INSTALLED_APPS=["django.contrib.contenttypes", *apps, "perfapp.Config"],
-        DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}},
-        DEFAULT_AUTO_FIELD="django.db.models.AutoField",
-        **extra,
+        **{
+            "SECRET_KEY": "x",
+            "USE_TZ": True,
+            "ALLOWED_HOSTS": ["*"],
+            "INSTALLED_APPS": ["django.contrib.contenttypes", *apps, "perfapp.Config"],
+            # A shared-cache in-memory database, the same in every Django case: the thread that
+            # ``sync_to_async`` uses (``django-orm``) sees the tables the main thread created,
+            # which a plain ``:memory:`` database (one per connection) would not.
+            "DATABASES": {
+                "default": {
+                    "ENGINE": "django.db.backends.sqlite3",
+                    "NAME": "file:perfapp?mode=memory&cache=shared",
+                    "OPTIONS": {"uri": True},
+                }
+            },
+            "DEFAULT_AUTO_FIELD": "django.db.models.AutoField",
+            **extra,
+        }
     )
     django.setup()
 
 
-def django_graphex(rep: Report) -> None:
-    """Time django-graphex's real ``GraphQLView`` (whole request) on Person/Pet models.
+def _django_models(n: int) -> tuple[Any, ...]:
+    """Define the Address/Job/Partner/School/Person/Pet models, create their tables and fill them.
+
+    Both Django cases that read from a database use it, so they serve the same rows. The reverse
+    accessor of ``Pet.person`` is ``pet_set`` (the default, spelled out): the ORM case prefetches
+    into a plain ``pets`` list, and Django refuses a ``to_attr`` equal to a reverse accessor.
 
     Args:
-        rep: The report to fill.
+        n: Number of persons (and of each related row; one pet per person).
+
+    Returns:
+        The model classes: Address, Job, Partner, School, Person, Pet. Call it once per process,
+        after ``_django_setup``.
     """
-    # django-graphex pages lists by 100 by default; the other frameworks return every person.
-    _django_setup("django_graphex", DJANGO_GRAPHEX={"DEFAULT_PAGE_SIZE": rep.large})
     from django.db import connection, models
-    from django.test import RequestFactory
-    from django_graphex.core import ObjectType
-    from django_graphex.fields import DjangoListObjectField, DjangoObjectField
-    from django_graphex.registry import Registry
-    from django_graphex.schema import DjangoGraphQLSchema
-    from django_graphex.types import DjangoListObjectType, DjangoObjectType
-    from django_graphex.views import GraphQLView
 
     class Address(models.Model):
         """Street address."""
@@ -784,7 +802,7 @@ def django_graphex(rep: Report) -> None:
     class Pet(models.Model):
         """A pet."""
 
-        person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="pets")
+        person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="pet_set")
         name = models.CharField(max_length=50)
         type = models.CharField(max_length=4, choices=[(t, t) for t in PET_TYPES])
 
@@ -796,7 +814,7 @@ def django_graphex(rep: Report) -> None:
     with connection.schema_editor() as editor:
         for model in (Address, Job, Partner, School, Person, Pet):
             editor.create_model(model)
-    people = make_people(rep.large)
+    people = make_people(n)
     Address.objects.bulk_create(
         [Address(street=p.address.street, number=p.address.number) for p in people]
     )
@@ -824,6 +842,27 @@ def django_graphex(rep: Report) -> None:
             for pet in p.pets
         ]
     )
+    return Address, Job, Partner, School, Person, Pet
+
+
+def _graphex_workloads(n: int) -> dict[str, tuple[Any, str]]:
+    """Set up django-graphex over the shared models and return each workload's schema and query.
+
+    Args:
+        n: Number of persons; it is also the default page size, so the list returns every one.
+
+    Returns:
+        ``large``, ``small`` and ``mixed`` to the schema and the query text.
+    """
+    # django-graphex pages lists by 100 by default; the other frameworks return every person.
+    _django_setup("django_graphex", DJANGO_GRAPHEX={"DEFAULT_PAGE_SIZE": n})
+    from django_graphex.core import ObjectType
+    from django_graphex.fields import DjangoListObjectField, DjangoObjectField
+    from django_graphex.registry import Registry
+    from django_graphex.schema import DjangoGraphQLSchema
+    from django_graphex.types import DjangoListObjectType, DjangoObjectType
+
+    Address, Job, Partner, School, Person, Pet = _django_models(n)
 
     def build_schema(is_mixed: bool) -> Any:
         """Build a schema over the models, with a registry of its own (one per kind)."""
@@ -873,29 +912,49 @@ def django_graphex(rep: Report) -> None:
     schemas = {"plain": build_schema(False), "mixed": build_schema(True)}
     fields = (
         "id name lastname age address { street number } job { id orgName } "
-        "partner { id name } pets { results { name type } } school { id name }"
+        "partner { id name } petSet { results { name type } } school { id name }"
     )
     queries = {
         "large": f"{{ people {{ results {{ {fields} }} }} }}",
         "small": f"{{ person(id: 1) {{ {fields} }} }}",
     }
     queries["mixed"] = queries["large"]
-    kinds = {"large": "plain", "small": "plain", "mixed": "mixed"}
+    return {
+        "large": (schemas["plain"], queries["large"]),
+        "small": (schemas["plain"], queries["small"]),
+        "mixed": (schemas["mixed"], queries["mixed"]),
+    }
 
-    def serve(view: Any, query: str) -> Any:
-        """POST the query to the view through ``RequestFactory``."""
-        request = RequestFactory().post(
-            "/graphql", json.dumps({"query": query}), content_type="application/json"
-        )
-        return view(request)
+
+def _graphex_request(query: str) -> Any:
+    """Build the ``POST /graphql`` request of a query through ``RequestFactory``."""
+    from django.test import RequestFactory
+
+    return RequestFactory().post(
+        "/graphql", json.dumps({"query": query}), content_type="application/json"
+    )
+
+
+def _graphex_serve(view: Any, query: str) -> Any:
+    """POST the query to the view."""
+    return view(_graphex_request(query))
+
+
+def django_graphex(rep: Report) -> None:
+    """Time django-graphex's real ``GraphQLView`` (whole request) on Person/Pet models.
+
+    Args:
+        rep: The report to fill.
+    """
+    workloads = _graphex_workloads(rep.large)
+    from django_graphex.views import GraphQLView
 
     def body(response: Any) -> Any:
         """Decode a successful response."""
         assert response.status_code == 200, response.content[:300]
         return json.loads(response.content)
 
-    for workload, query in queries.items():
-        schema = schemas[kinds[workload]]
+    for workload, (schema, query) in workloads.items():
         plain = GraphQLView.as_view(schema=schema, graphiql=False, middleware=[])
         fast = GraphQLView.as_view(
             schema=schema, graphiql=False, middleware=[], executor_class=FastExecutor
@@ -903,8 +962,8 @@ def django_graphex(rep: Report) -> None:
         rep.compare(
             workload,
             "GraphQLView (RequestFactory)",
-            partial(serve, plain, query),
-            partial(serve, fast, query),
+            partial(_graphex_serve, plain, query),
+            partial(_graphex_serve, fast, query),
             view=body,
         )
 
@@ -1034,19 +1093,19 @@ def litestar(rep: Report) -> None:
         )
 
 
-def django(rep: Report) -> None:
+def _django_web(rep: Report, load: Callable[[str], Any], aload: Callable[[str], Any]) -> None:
     """Time Django end to end: a sync view with ``graphql_sync``, an async view with ``graphql``.
 
     Args:
         rep: The report to fill.
+        load: Returns the root value of a query (called in the sync view).
+        aload: Awaitable twin of ``load`` for the async view.
     """
-    _django_setup(ROOT_URLCONF="perfapp.urls", MIDDLEWARE=[])
     from django.http import JsonResponse
     from django.test import AsyncClient, Client
     from django.urls import path
     from django.views.decorators.csrf import csrf_exempt
 
-    root = make_root(rep.large)
     patterns = []
 
     def make(label: str, cls: Any) -> None:
@@ -1056,13 +1115,15 @@ def django(rep: Report) -> None:
         def sync_view(request: Any) -> Any:
             """Run the query in the (WSGI) thread."""
             query = json.loads(request.body)["query"]
-            return JsonResponse(graphql_sync(SCHEMA, query, root, executor_class=cls).formatted)
+            return JsonResponse(
+                graphql_sync(SCHEMA, query, load(query), executor_class=cls).formatted
+            )
 
         @csrf_exempt
         async def async_view(request: Any) -> Any:
             """Await the query on the event loop."""
             query = json.loads(request.body)["query"]
-            result = await graphql.graphql(SCHEMA, query, root, executor_class=cls)
+            result = await graphql.graphql(SCHEMA, query, await aload(query), executor_class=cls)
             return JsonResponse(result.formatted)
 
         patterns.extend([path(f"sync-{label}", sync_view), path(f"async-{label}", async_view)])
@@ -1085,6 +1146,55 @@ def django(rep: Report) -> None:
     _web_compare(rep, post, {"sync": "sync view + graphql_sync", "async": "async view + graphql"})
 
 
+def django(rep: Report) -> None:
+    """Time Django end to end over in-memory dataclasses (the root value is built once).
+
+    Args:
+        rep: The report to fill.
+    """
+    _django_setup(ROOT_URLCONF="perfapp.urls", MIDDLEWARE=[])
+    root = make_root(rep.large)
+
+    async def aload(query: str) -> Any:
+        """Return the prebuilt root."""
+        return root
+
+    _django_web(rep, lambda query: root, aload)
+
+
+def django_orm(rep: Report) -> None:
+    """Time the ``django`` views with the root loaded from the database on every request.
+
+    The control of the django-graphex case: the same models and rows, the same views and schema as
+    ``django``, with the ORM as the only change to where the data comes from. A request loads the
+    people with one query plus one prefetch, into the attributes graphql-core's default resolver
+    reads (``pets`` is a list from ``Prefetch(..., to_attr="pets")``).
+
+    Args:
+        rep: The report to fill.
+    """
+    _django_setup(ROOT_URLCONF="perfapp.urls", MIDDLEWARE=[])
+    from asgiref.sync import sync_to_async
+    from django.db.models import Prefetch
+
+    Person = _django_models(rep.large)[4]
+    people = Person.objects.select_related("address", "job", "partner", "school").prefetch_related(
+        Prefetch("pet_set", to_attr="pets")
+    )
+    first = Person.objects.earliest("pk").pk
+
+    def load(query: str) -> Any:
+        """Load the root value: the people, or the first one, as the query asks."""
+        if query == small_query.QUERY:
+            return {"person": people.get(pk=first)}
+        # ``.all()`` clones the queryset: evaluating ``people`` itself would fill its result cache
+        # once and serve every later request from memory.
+        return {"people": list(people.all())}
+
+    # Django's ORM refuses to run on the event loop (SynchronousOnlyOperation).
+    _django_web(rep, load, sync_to_async(load))
+
+
 # --- Command line ----------------------------------------------------------------------------
 
 FRAMEWORKS: dict[str, tuple[Callable[[Report], None], tuple[str, ...]]] = {
@@ -1097,6 +1207,7 @@ FRAMEWORKS: dict[str, tuple[Callable[[Report], None], tuple[str, ...]]] = {
     "fastapi": (fastapi, ("fastapi", "starlette", "httpx", "pydantic")),
     "litestar": (litestar, ("litestar", "httpx")),
     "django": (django, ("django",)),
+    "django-orm": (django_orm, ("django",)),
 }
 
 

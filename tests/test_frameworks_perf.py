@@ -112,3 +112,25 @@ def test_django_graphex_pages_the_whole_large_list(monkeypatch: pytest.MonkeyPat
     with pytest.raises(_SetupCalled):
         frameworks_perf.django_graphex(Report("test", repeat=2, large=5000, packages=()))
     assert seen["DJANGO_GRAPHEX"] == {"DEFAULT_PAGE_SIZE": 5000}
+
+
+def test_django_orm_is_a_registered_django_only_case() -> None:
+    """``django-orm`` is the DB-backed control of the plain ``django`` case: same package set."""
+    run, packages = frameworks_perf.FRAMEWORKS["django-orm"]
+    assert run is frameworks_perf.django_orm
+    assert packages == frameworks_perf.FRAMEWORKS["django"][1] == ("django",)
+
+
+def test_django_orm_serves_without_middleware(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ORM case configures Django like the plain ``django`` case: own urlconf, no middleware."""
+    seen: dict[str, Any] = {}
+
+    def setup(*apps: str, **extra: Any) -> None:
+        seen.update(extra)
+        raise _SetupCalled
+
+    monkeypatch.setattr(frameworks_perf, "_django_setup", setup)
+    with pytest.raises(_SetupCalled):
+        frameworks_perf.django_orm(Report("test", repeat=2, large=10, packages=()))
+    assert seen["ROOT_URLCONF"] == "perfapp.urls"
+    assert seen["MIDDLEWARE"] == []
