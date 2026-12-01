@@ -553,6 +553,52 @@ def test_explicit_default_field_resolver_runs_natively(monkeypatch: pytest.Monke
     assert calls == [1]
 
 
+def test_mapping_check_is_remembered_for_every_source_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Alternating object types reach ``isinstance(.., Mapping)`` once per type, not per object."""
+    import abc
+    from collections.abc import Mapping
+
+    class Address:
+        """A plain object of the second type."""
+
+        street = "Main"
+
+    class Person:
+        """A plain object of the first type."""
+
+        def __init__(self) -> None:
+            self.name = "Ann"
+            self.address = Address()
+
+    schema = build_schema(
+        "type Address { street: String } type Person { name: String address: Address }"
+        " type Query { people: [Person] }"
+    )
+    root = {"people": [Person() for _ in range(50)]}
+    query = "{ people { name address { street } } }"
+    document = parse(query)
+    plain = graphql.execute_sync(schema, document, root)
+
+    checks = [0]
+    original = abc.ABCMeta.__instancecheck__
+
+    def spy(cls: abc.ABCMeta, instance: object) -> bool:
+        """Count the checks against ``Mapping`` and delegate."""
+        if cls is Mapping:
+            checks[0] += 1
+        return original(cls, instance)
+
+    calls = count_field_executions(monkeypatch)
+    monkeypatch.setattr(abc.ABCMeta, "__instancecheck__", spy)
+    result = graphql.execute_sync(schema, document, root, executor_class=FastExecutor)
+    monkeypatch.undo()
+    assert result.formatted == plain.formatted
+    assert calls == [1]  # only the root field reaches execute_field: the walk was native
+    assert checks[0] <= 3  # dict, Person and Address, however many objects there are
+
+
 def custom_resolver_schema() -> GraphQLSchema:
     """Build the ``Node`` schema with an explicit resolver on every field.
 

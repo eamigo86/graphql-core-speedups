@@ -115,8 +115,8 @@ pub(crate) struct Walk<'a, 'py> {
     freshness: Vec<u8>,
     /// How many called fields the plan has.
     calls: usize,
-    /// One-entry cache of the last `isinstance(source, Mapping)` answer, by exact type.
-    mapping_cache: Option<(Py<PyType>, bool)>,
+    /// `isinstance(source, Mapping)` answers, by exact type; see `is_mapping`.
+    mapping_cache: Vec<(Py<PyType>, bool)>,
     /// The executor's bound `complete_leaf_value`, fetched on first use.
     leaf_fn: Option<Obj<'py>>,
     /// The executor's bound `execute_field`, fetched on first use.
@@ -148,7 +148,7 @@ impl<'a, 'py> Walk<'a, 'py> {
             infos: Vec::new(),
             freshness: Vec::new(),
             calls: plan.calls,
-            mapping_cache: None,
+            mapping_cache: Vec::new(),
             leaf_fn: None,
             execute_field_fn: None,
         }
@@ -879,16 +879,22 @@ impl<'a, 'py> Walk<'a, 'py> {
         Ok(path)
     }
 
-    /// `isinstance(source, Mapping)`, remembered for the last type seen.
+    /// `isinstance(source, Mapping)`, remembered per exact type for this walk.
+    ///
+    /// A linear scan over a few entries beats the Python-level `__instancecheck__`; once the
+    /// cap is reached further types are simply asked every time (the simplest bound).
     fn is_mapping(&mut self, source: &Obj<'py>) -> PyResult<bool> {
+        const CAP: usize = 16;
         let ty = source.get_type();
-        if let Some((cached, answer)) = &self.mapping_cache
-            && cached.bind(self.py).is(&ty)
-        {
-            return Ok(*answer);
+        for (cached, answer) in &self.mapping_cache {
+            if cached.bind(self.py).is(&ty) {
+                return Ok(*answer);
+            }
         }
         let answer = source.is_instance(self.mapping.bind(self.py))?;
-        self.mapping_cache = Some((ty.unbind(), answer));
+        if self.mapping_cache.len() < CAP {
+            self.mapping_cache.push((ty.unbind(), answer));
+        }
         Ok(answer)
     }
 }
