@@ -258,6 +258,57 @@ and `headroom-large.txt` from the same runs).
   9V45 runners, 109 µs on the EPYC 7763 one); only the speed-ups within one run compare. The small-query
   change of `80b0238` (the document's identity key built once per execution) cannot be resolved here.
 
+### Per framework
+
+Three manual runs of the `frameworks` job of `.github/workflows/bench.yml`
+([46541179745](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46541179745),
+[46541190745](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46541190745),
+[46541201571](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46541201571)). Each run timed every
+framework one after the other on one shared 4-vCPU runner: an Intel Xeon Platinum 8573C in the first run and
+an AMD EPYC 9V45 in the other two. The setup:
+
+- CPython 3.12.16 and graphql-core 3.3.2.
+- The 0.3.0 code built once as the cp312-abi3 wheel.
+- `bench/frameworks_perf.py` with its defaults: repeat 21, 5,000 persons.
+- The same framework versions as the M3 Max table above.
+- django-graphex is **4.5.0 from PyPI**, through the harness's model schema with `middleware=[]`.
+
+Each cell is the range over the three runs. A range marked * includes a reading with an arm whose IQR is above
+10 %. Every pair answered identically before timing, and every control arm read 0.945–1.089×.
+
+| Framework | Entry point | Large | Small | Mixed | Native |
+|-----------|-------------|------:|------:|------:|:------:|
+| **graphql-core** | `execute_sync` | 21.19–21.92× | 4.20–4.47× | 8.19–10.12× | yes |
+| | `execute` (async) | 11.11–13.78× | 2.82–3.10× | 6.36–8.21× | yes |
+| **Ariadne** | `graphql_sync` | 15.55–20.15× | 1.069–1.081× | 7.16–9.05× | yes |
+| | `graphql` (async) | 9.09–12.82× | 1.055–1.065× | 5.87–7.45×* | yes |
+| **Strawberry**, (a) as shipped | `execute_sync` | 0.997–1.004× | 0.995–1.002× | 0.995–1.001× | no |
+| | `execute` (async) | 0.962–0.989× | 0.988–0.994× | 0.991–1.003× | no |
+| Strawberry, (b) markers applied by the harness: **potential, not Strawberry's current behaviour** | `execute_sync` | 10.22–18.19×* | 1.046–1.069× | 5.07–5.46× | yes |
+| | `execute` (async) | 12.91–17.72×* | 1.049–1.052× | 5.03–5.47× | yes |
+| **django-graphex** 4.5.0 (PyPI), `middleware=[]` | `GraphQLView` | 1.564–1.660× | 1.034–1.041× | 1.564–1.638× | yes |
+| **FastAPI** | `def` + `graphql_sync` | 12.42–13.21×* | 1.001–1.026× | not measured | yes |
+| | `async def` + `graphql` | 8.61–9.91×* | 0.997–1.130×* | not measured | yes |
+| **Litestar** | sync + `sync_to_thread` | 14.16–15.70×* | 1.017–1.036× | not measured | yes |
+| | async + `graphql` | 9.44–10.91× | 1.010–1.028× | not measured | yes |
+| **Django** | sync view + `graphql_sync` | 10.93–11.87× | 1.051–1.055× | not measured | yes |
+| | async view + `graphql` | 7.48–9.01× | 1.031–1.049× | not measured | yes |
+
+Sources: `bench/results/v0.3/linux/frameworks/run-*/` (one `.txt` and one `.json` per framework, plus
+`machine.txt`).
+
+- **Same verdicts as on the M3 Max.** Large responses gain 7.5–21.9× in graphql-core, Ariadne, FastAPI,
+  Litestar and Django. Small web queries gain at most a few percent (0.997–1.081×, apart from one noisy FastAPI
+  reading at 1.130×), because parsing and validation stay in Python. Strawberry as shipped does not reach the
+  native path.
+- **django-graphex 4.5.0 reaches the native path from PyPI**: `execute_field` drops from 2,002 to 1 on large.
+  It gains 1.56–1.66× large and 1.03–1.04× small, against 1.667× and 1.040× for the markers branch on the
+  M3 Max. This is the first measurement of the released package; the ORM and the view still dominate.
+- **Strawberry (a) async is 1–4 % slower on large** (0.962–0.989×), with control arms at 0.996–1.001×. The
+  M3 Max read 0.998×. That is the cost of `FastExecutor` falling back to graphql-core's completion, within
+  the 5 % gate.
+- **Graphene** is not compatible with graphql-core 3.3 and is not timed.
+
 ## How it was measured
 
 - **Harness:** `bench/frameworks_perf.py`. Per workload it first checks that the results with and without
@@ -279,6 +330,12 @@ and `headroom-large.txt` from the same runs).
   commit `196f7d0`, copied verbatim. django-graphex git `5d272f3` (PR #273), Python 3.14.0, Django 6.0.8,
   graphql-core 3.3.2, graphql-core-speedups 0.3.0, GC enabled, 1 warm-up + 21 interleaved rounds, medians. It
   was recorded by django-graphex's benchmark, not by `bench/frameworks_perf.py`, and is not rerun here.
+- **Linux per-framework runs:** the `frameworks` job of `.github/workflows/bench.yml`, dispatched by hand on
+  branch `bench/linux-frameworks` (input `graphex_spec` left at its default, `django-graphex`, which resolved to
+  4.5.0). It builds the wheel once (`uv build --wheel` with `MATURIN_PEP517_ARGS` selecting `abi3-py312`) and runs
+  each framework as `uv run --no-project --python 3.12 --with dist/*.whl [--with <framework>] python -I
+  bench/frameworks_perf.py --only <name> --out-dir bench-out`. The artifacts were downloaded unchanged into
+  `bench/results/v0.3/linux/frameworks/run-<id>/`.
 - **Commands** (repo root; the script and log of the run live outside the repository):
 
 ```bash

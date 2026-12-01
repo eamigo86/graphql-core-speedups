@@ -211,18 +211,30 @@ def _run(*cmd: str) -> str | None:
     return out.stdout.strip()
 
 
+def _read_cpuinfo() -> str:
+    """Return the text of ``/proc/cpuinfo``, or an empty string when unreadable."""
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 def _cpu_brand() -> str | None:
-    """Return the CPU brand string for the current platform."""
+    """Return the CPU brand string for the current platform.
+
+    On Linux the x86 ``model name`` of ``/proc/cpuinfo`` is used; other architectures
+    (aarch64) do not have it, so ``lscpu`` is asked next.
+    """
     if sys.platform == "darwin":
         return _run("sysctl", "-n", "machdep.cpu.brand_string")
     if sys.platform.startswith("linux"):
-        try:
-            with open("/proc/cpuinfo", encoding="utf-8") as f:
-                for line in f:
-                    if line.startswith("model name"):
-                        return line.partition(":")[2].strip()
-        except OSError:
-            return None
+        for line in _read_cpuinfo().splitlines():
+            if line.startswith("model name"):
+                return line.partition(":")[2].strip()
+        for line in (_run("lscpu") or "").splitlines():
+            if line.startswith("Model name"):
+                return line.partition(":")[2].strip() or None
     return platform.processor() or None
 
 

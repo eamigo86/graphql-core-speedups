@@ -1,0 +1,25 @@
+strawberry: with and without FastExecutor, interleaved in one process, repeat 21, large = 5000 persons
+python 3.12.16, INTEL(R) XEON(R) PLATINUM 8573C (4 cpus), Linux 7.0.0-1020-azure
+speedups git 3d149b1e1f96765fe73de4feb83eae9a8efd0a6d, native extension: True
+graphql-core 3.3.2 (index)
+graphql-core-speedups: 0.3.0 (file:///home/runner/work/graphql-core-speedups/graphql-core-speedups/dist/graphql_core_speedups-0.3.0-cp312-abi3-linux_x86_64.whl)
+strawberry-graphql: 0.341.3 (index)
+speed-up = without median / with median; control = the with arm against itself
+(the noise floor of the pairing: it should read 1.000x)
+
+| variant | workload | without median | with median | speed-up | without IQR % | with IQR % | control | execute_field without -> with | native |
+|---|---|---|---|---|---|---|---|---|---|
+| (a) as shipped: execute_sync | large | 326.778 ms | 327.908 ms | 0.997× | 1.4 | 1.0 | 0.999× | 95001 -> 95001 | False |
+| (a) as shipped: execute (async) | large | 325.270 ms | 328.770 ms | 0.989× | 1.7 | 1.7 | 0.996× | 95001 -> 95001 | False |
+| (a) as shipped: execute_sync | small | 1.297 ms | 1.298 ms | 0.999× | 2.2 | 2.4 | 1.000× | 17 -> 17 | False |
+| (a) as shipped: execute (async) | small | 1.371 ms | 1.380 ms | 0.994× | 2.0 | 1.3 | 1.000× | 17 -> 17 | False |
+| (a) as shipped: execute_sync | mixed | 369.108 ms | 368.913 ms | 1.001× | 1.0 | 1.1 | 0.999× | 95001 -> 95001 | False |
+| (a) as shipped: execute (async) | mixed | 358.020 ms | 360.909 ms | 0.992× | 0.8 | 1.7 | 1.001× | 95001 -> 95001 | False |
+| (b) POTENTIAL, NOT STRAWBERRY'S BEHAVIOUR (markers applied by the harness): execute_sync | large | 330.403 ms | 18.162 ms | 18.192× | 1.7 | 13.5 | 0.951× | 95001 -> 1 | True |
+| (b) POTENTIAL, NOT STRAWBERRY'S BEHAVIOUR (markers applied by the harness): execute (async) | large | 327.492 ms | 20.256 ms | 16.167× | 0.7 | 11.6 | 1.089× | 95001 -> 1 | True |
+| (b) POTENTIAL, NOT STRAWBERRY'S BEHAVIOUR (markers applied by the harness): execute_sync | small | 1.343 ms | 1.256 ms | 1.069× | 2.5 | 1.4 | 1.003× | 17 -> 1 | True |
+| (b) POTENTIAL, NOT STRAWBERRY'S BEHAVIOUR (markers applied by the harness): execute (async) | small | 1.374 ms | 1.306 ms | 1.052× | 1.3 | 1.8 | 1.007× | 17 -> 1 | True |
+| (b) POTENTIAL, NOT STRAWBERRY'S BEHAVIOUR (markers applied by the harness): execute_sync | mixed | 363.046 ms | 66.948 ms | 5.423× | 1.5 | 1.3 | 0.997× | 95001 -> 1 | True |
+| (b) POTENTIAL, NOT STRAWBERRY'S BEHAVIOUR (markers applied by the harness): execute (async) | mixed | 358.909 ms | 66.823 ms | 5.371× | 1.3 | 4.9 | 1.000× | 95001 -> 1 | True |
+
+(b): the harness marked 72 basic-field closures (getattr_strict) and optimized_is_awaitable (builtins_not_awaitable); Strawberry does not set these markers.
