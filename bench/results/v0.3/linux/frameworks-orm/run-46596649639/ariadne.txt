@@ -1,0 +1,18 @@
+ariadne: with and without FastExecutor, interleaved in one process, repeat 21, large = 5000 persons
+python 3.12.16, INTEL(R) XEON(R) PLATINUM 8573C (4 cpus), Linux 7.0.0-1020-azure
+speedups git 34adb72435f4037e3e97657e71a684992d0c8b31, native extension: True
+graphql-core 3.3.2 (index)
+graphql-core-speedups: 0.3.0 (file:///home/runner/work/graphql-core-speedups/graphql-core-speedups/dist/graphql_core_speedups-0.3.0-cp312-abi3-linux_x86_64.whl)
+ariadne: 1.1.1 (index)
+speed-up = without median / with median; control = the with arm against itself
+(the noise floor of the pairing: it should read 1.000x)
+
+| variant | workload | without median | with median | speed-up | without IQR % | with IQR % | control | execute_field without -> with | native |
+|---|---|---|---|---|---|---|---|---|---|
+| graphql_sync | large | 301.047 ms | 14.898 ms | 20.207× | 1.5 | 2.1 | 1.009× | 95001 -> 1 | True |
+| graphql (async) | large | 331.241 ms | 24.450 ms | 13.548× | 0.8 | 2.3 | 0.997× | 95001 -> 1 | True |
+| graphql_sync | small | 1.143 ms | 1.072 ms | 1.066× | 0.5 | 0.7 | 1.005× | 17 -> 1 | True |
+| graphql (async) | small | 1.205 ms | 1.129 ms | 1.067× | 0.4 | 0.5 | 0.999× | 17 -> 1 | True |
+| graphql_sync | mixed | 301.701 ms | 31.646 ms | 9.534× | 1.2 | 1.8 | 1.006× | 95001 -> 1 | True |
+| graphql (async) | mixed | 332.730 ms | 43.034 ms | 7.732× | 1.2 | 1.2 | 0.999× | 95001 -> 1 | True |
+

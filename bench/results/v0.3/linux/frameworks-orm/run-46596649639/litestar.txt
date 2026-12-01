@@ -1,0 +1,17 @@
+litestar: with and without FastExecutor, interleaved in one process, repeat 21, large = 5000 persons
+python 3.12.16, INTEL(R) XEON(R) PLATINUM 8573C (4 cpus), Linux 7.0.0-1020-azure
+speedups git 34adb72435f4037e3e97657e71a684992d0c8b31, native extension: True
+graphql-core 3.3.2 (index)
+graphql-core-speedups: 0.3.0 (file:///home/runner/work/graphql-core-speedups/graphql-core-speedups/dist/graphql_core_speedups-0.3.0-cp312-abi3-linux_x86_64.whl)
+litestar: 2.25.0 (index)
+httpx: 0.29.0 (index)
+speed-up = without median / with median; control = the with arm against itself
+(the noise floor of the pairing: it should read 1.000x)
+
+| variant | workload | without median | with median | speed-up | without IQR % | with IQR % | control | execute_field without -> with | native |
+|---|---|---|---|---|---|---|---|---|---|
+| sync + sync_to_thread | large | 304.451 ms | 19.797 ms | 15.378× | 0.8 | 1.8 | 1.000× | 95001 -> 1 | True |
+| async + graphql | large | 335.364 ms | 29.325 ms | 11.436× | 1.9 | 1.8 | 0.996× | 95001 -> 1 | True |
+| sync + sync_to_thread | small | 2.429 ms | 2.401 ms | 1.012× | 1.8 | 1.9 | 0.994× | 17 -> 1 | True |
+| async + graphql | small | 2.344 ms | 2.267 ms | 1.034× | 1.9 | 2.3 | 0.996× | 17 -> 1 | True |
+
