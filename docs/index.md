@@ -34,16 +34,19 @@ resolver hands control back to Python.
 Each cell is the range over the three runs; a range marked * includes a reading with an arm whose IQR is
 above 10 %. The machines, the commands and the native flag are in [per framework](v0.3/results.md#per-framework):
 
-| Framework | Entry point | Large | Small | Mixed |
-|-----------|-------------|------:|------:|------:|
-| graphql-core | `execute_sync` / `execute` (async) | 18.60–23.35× / 12.05–14.44× | 3.93–4.26× / 2.67–3.16× | 9.21–10.49× / 7.38–8.34× |
-| Ariadne | `graphql_sync` / `graphql` (async) | 17.78–21.17× / 12.30–14.41× | 1.060–1.072× / 1.056–1.071× | 8.69–9.56× / 7.37–8.01× |
-| Strawberry, as shipped | `execute_sync` / `execute` (async) | 0.969–0.998× / 0.973–0.997× (no native path) | 0.991–0.995× / 0.993–0.994× | 0.978–0.996× / 0.978–1.000× |
-| Strawberry, markers applied by the harness: potential, not Strawberry's current behaviour | `execute_sync` / `execute` (async) | 16.13–17.92×* / 16.31–18.05× | 1.049–1.054× / 1.039–1.045× | 5.35–5.98× / 5.32–5.96× |
-| django-graphex 4.5.0 (PyPI), page size raised to 5,000 | `GraphQLView` | 1.754–1.877× | 1.036–1.041× | 1.754–1.903× |
-| FastAPI | `def` / `async def` | 11.35–13.72×* / 8.85–10.32× | 1.021–1.037× / 0.992–1.025×* | not measured |
-| Litestar | sync / async | 14.08–16.99× / 10.58–11.94× | 1.020–1.026× / 1.024–1.031× | not measured |
-| Django | sync view / async view | 11.18–11.96× / 8.80–9.57× | 1.045–1.047× / 1.035–1.049× | not measured |
+| Framework | Data | Entry point | Large | Small | Mixed |
+|-----------|------|-------------|------:|------:|------:|
+| graphql-core | in memory | `execute_sync` / `execute` (async) | 20.86–22.40× / 10.81–14.25× | 3.93–4.39× / 2.71–3.07× | 7.86–11.09× / 6.50–8.52× |
+| Ariadne | in memory | `graphql_sync` / `graphql` (async) | 18.06–20.21×* / 9.98–14.23× | 1.064–1.067× / 1.067–1.072× | 8.80–9.78× / 6.64–8.27× |
+| Strawberry, as shipped | in memory | `execute_sync` / `execute` (async) | 1.005–1.014× / 0.998–1.006× (no native path) | 0.997–0.999× / 0.990–0.996× | 1.001–1.006× / 0.991–1.001× |
+| Strawberry, markers applied by the harness: potential, not Strawberry's current behaviour | in memory | `execute_sync` / `execute` (async) | 14.55–18.69×* / 15.54–18.35×* | 1.048–1.063× / 1.039–1.054× | 5.46–5.92× / 5.48–5.87× |
+| FastAPI | in memory | `def` / `async def` | 11.92–12.82×* / 8.91–10.04× | 0.966–1.021× / 1.004–1.033×* | not measured |
+| Litestar | in memory | sync / async | 14.95–16.37× / 10.36–11.44× | 1.012–1.020× / 1.025–1.037× | not measured |
+| Django | in memory | sync view / async view | 10.99–11.48× / 8.22–9.10× | 1.044–1.053× / 1.030–1.032× | not measured |
+| Django + ORM (control) | ORM | sync view / async view | 2.28–2.49×* / 1.97–2.41×* | 1.026–1.034× / 1.004–1.036× | not measured |
+| django-graphex 4.5.0 (PyPI), page size raised to 5,000 | ORM | `GraphQLView` | 1.72–2.00× | 1.035–1.043× | 1.745–1.960×* |
+
+Data: "in memory" is no ORM; "ORM" is loaded from in-memory SQLite on every request.
 
 **django-graphex page size.** The harness raises django-graphex's `DEFAULT_PAGE_SIZE` from 100 to 5,000 so the
 list returns all 5,000 persons, the same load as the other frameworks. A deployment with the default returns
@@ -51,8 +54,11 @@ list returns all 5,000 persons, the same load as the other frameworks. A deploym
 ([results](v0.3/results.md#earlier-batch-default-page-size)) read 1.564–1.660× on large.
 
 Small queries in web frameworks gain little because parsing and validation dominate. Strawberry gains nothing as
-shipped (up to 3 % slower on large, within the 5 % gate). django-graphex gains only 1.754–1.877× on large:
-the ORM and the view are the rest of the request. The Apple M3 Max table, and the django-graphex 4.4.0,
+shipped (0.990–1.014×, within noise). Django gains 8.22–11.48× on large with in-memory data but the Django + ORM
+control only 1.97–2.49×: loading 5,000 persons through the ORM costs 119.0–214.1 ms, the same with and without
+`FastExecutor`. django-graphex gains 1.72–2.00× on large, bounded by the same ORM load: with `FastExecutor`,
+about half of its request is the ORM
+([profile](v0.3/results.md#where-django-graphexs-request-goes)). The Apple M3 Max table, and the django-graphex 4.4.0,
 PR #271 and PR #273 rows, are on the [results page](v0.3/results.md#per-framework). The reason for each row is in
 [Why each case gains, or not](v0.3/results.md#why-each-case-gains-or-not).
 

@@ -30,11 +30,14 @@ models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same ran
       largest size (1.040× small). The ORM and the view dominate the request, and `FastExecutor` replaces only
       execution.
     - **From PyPI, 4.5.0 with `middleware=[]` and the page size raised to 5,000 (Linux, three GitHub-hosted runs):
-      1.754–1.877× large, 1.036–1.041× small** (`execute_field` 100,002 → 1). django-graphex pages lists by 100
+      1.72–2.00× large, 1.035–1.043× small** (`execute_field` 100,002 → 1). django-graphex pages lists by 100
       by default (`DEFAULT_PAGE_SIZE = 100`), so at the default the harness query returned 100 of the 5,000
       persons (`execute_field` 2002 → 1); the PR #271 figures below were measured at that default. The native path
-      saves 43.0–46.7 % of the request, and the ORM and the view are the rest
-      ([per framework](../v0.3/results.md#per-framework)).
+      saves 168.0–390.6 ms of the request, and the ORM and django-graphex's own layer are the rest.
+      A Django + ORM control that loads the same 5,000 persons gains 1.97–2.49× large, so the ORM bounds
+      both. With `FastExecutor`, about half of django-graphex's request is the ORM (151.9–209.8 ms), most of the
+      rest is `execute` (120.0–187.4 ms, including django-graphex's unmarked resolvers) and `json.dumps` is
+      3.3–4.0 % ([profile](../v0.3/results.md#where-django-graphexs-request-goes))
     - **The gain from this library is small:** about 1.1× on large responses (1.103× on the playground), and
       nothing on small ones. Install it for large responses; the scoping of 4.5.0 gains more and needs no
       library. The reason for every number is in
@@ -196,7 +199,7 @@ django-graphex's page for the integration is
 
 These are the Apple M3 Max figures from the PR #271 branch, at django-graphex's default page size: the large query
 returned 100 of the 5,000 persons. The Linux measurement of the 4.5.0 package with the page size raised to 5,000
-(1.754–1.877× large) is [here](../v0.3/results.md#per-framework).
+(1.72–2.00× large) is [here](../v0.3/results.md#per-framework).
 
 `graphql-core-speedups` 0.3.0 with django-graphex from the markers branch (commit `f70e895`, the PR #271 that shipped in 4.5.0; not the 4.5.0 package),
 through the real `GraphQLView` with `middleware=[]`, a model schema in in-memory SQLite, timed with and without

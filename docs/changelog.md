@@ -10,7 +10,14 @@
   measurement of django-graphex 4.5.0 from PyPI. The framework header now names the CPU on Linux.
 - **Framework benchmark pages django-graphex by the number of persons:** at its default page size
   (`DEFAULT_PAGE_SIZE = 100`) the large query returned 100 of 5,000 persons. The per-framework tables now come
-  from one new Linux batch (three runs, django-graphex 4.5.0: 1.754–1.877× large).
+  from one Linux batch (three runs, django-graphex 4.5.0). That batch was later superseded by the one
+  below (all rows re-measured).
+- **Django + ORM control and a profile of django-graphex's request:** the framework benchmark adds a `django-orm`
+  case (the Django views with the root loaded through the ORM on every request) and `bench/graphex_profile.py`,
+  which splits one django-graphex large request into ORM, execute, JSON and other phases; the Pet relation is now
+  named `pet_set`, and every Django case uses one shared in-memory SQLite. The per-framework tables come from a
+  new Linux batch (three runs, django-graphex 4.5.0: 1.72–2.00× large); about half of its request with
+  `FastExecutor` is the ORM.
 
 ## 0.3.0 (2026-11-30)
 
