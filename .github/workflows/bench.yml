@@ -31,9 +31,13 @@ on:
         type: string
         default: django-graphex
       ab_graphex_head:
-        description: "A/B: django-graphex requirement spec of the head arms"
+        description: "A/B: django-graphex requirement spec of the head arms (equal to base: arms 1 and 2 only)"
         type: string
         default: django-graphex
+      ab_compare_cases:
+        description: "A/B: bench.compare cases run for each accelerator build (space-separated; empty skips it)"
+        type: string
+        default: small small-fresh large large-fresh
 
 permissions:
   contents: read
@@ -150,6 +154,7 @@ jobs:
       HEAD_REF: ${{ inputs.ab_head_ref }}
       GRAPHEX_BASE: ${{ inputs.ab_graphex_base }}
       GRAPHEX_HEAD: ${{ inputs.ab_graphex_head }}
+      COMPARE_CASES: ${{ inputs.ab_compare_cases }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,8 +174,17 @@ jobs:
             if [ "$side" = base ]; then ref=$BASE_REF; else ref=$HEAD_REF; fi
             git worktree add --detach "../src-$side" "origin/$ref" 2>/dev/null \
               || git worktree add --detach "../src-$side" "$ref"
-            (cd "../src-$side" && uv build --wheel --out-dir "$GITHUB_WORKSPACE/dist-$side")
-            echo "accelerator $side: $ref $(git -C "../src-$side" rev-parse HEAD)" >> bench-out/arms.txt
+            # Refs older than the abi3-py312 crate feature build with their own default (before it,
+            # pyo3's abi3-py312 was fixed in the dependency line, so that default is the cp312 build).
+            build_args=""
+            if grep -q '^abi3-py312 *=' "../src-$side/crates/py/Cargo.toml"; then
+              build_args=$MATURIN_PEP517_ARGS
+            fi
+            (cd "../src-$side" && MATURIN_PEP517_ARGS="$build_args" \
+              uv build --wheel --out-dir "$GITHUB_WORKSPACE/dist-$side")
+            echo "accelerator $side: $ref $(git -C "../src-$side" rev-parse HEAD)" \
+              "(MATURIN_PEP517_ARGS=${build_args:-default}; $(basename "$GITHUB_WORKSPACE/dist-$side"/*.whl))" \
+              >> bench-out/arms.txt
           done
           {
             echo "django-graphex base: $GRAPHEX_BASE"
@@ -197,11 +211,19 @@ jobs:
             uv run --no-project -q --python 3.12 --with "dist-$wheel"/*.whl "$@"
           }
           failed=()
+          only=()
+          for case in $COMPARE_CASES; do only+=(--only "$case"); done
           for pass in 1 2; do
             if [ "$pass" = 1 ]; then sides="base head"; arms="1 2 3 4"; else sides="head base"; arms="4 3 2 1"; fi
+            # The same django-graphex spec on both sides: arms 3 and 4 would repeat 1 and 2.
+            if [ "$GRAPHEX_HEAD" = "$GRAPHEX_BASE" ]; then arms=$(echo "$arms" | tr -d '34' | xargs); fi
             for side in $sides; do
               out="bench-out/accelerator-$side/pass$pass"
               mkdir -p "$out"
+              if [ "${#only[@]}" -gt 0 ]; then
+                py "$side" python -m bench.compare "${only[@]}" --out "$out/compare.json" \
+                  || failed+=("compare $side $pass")
+              fi
               py "$side" python -I bench/frameworks_perf.py --only graphql-core --out-dir "$out" \
                 || failed+=("graphql-core $side $pass")
               py "$side" --with django python -I bench/frameworks_perf.py --only django-orm \

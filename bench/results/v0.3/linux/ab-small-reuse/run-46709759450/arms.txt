@@ -1,0 +1,9 @@
+accelerator base: 9030ea3819107d9f04a2077a8fc483ce87583adb 9030ea3819107d9f04a2077a8fc483ce87583adb (MATURIN_PEP517_ARGS=default; graphql_core_speedups-0.3.0-cp312-abi3-linux_x86_64.whl)
+accelerator head: 84a3b60c63e1541cae377c20cec7b073ba25ff9e 84a3b60c63e1541cae377c20cec7b073ba25ff9e (MATURIN_PEP517_ARGS=default; graphql_core_speedups-0.3.0-cp312-abi3-linux_x86_64.whl)
+django-graphex base: django-graphex==4.5.0
+django-graphex head: django-graphex==4.5.0
+harness: 3fde47c34db1bda2e5ccdb253132da7efc2b7c20
+arm 1: accelerator base + django-graphex base
+arm 2: accelerator head + django-graphex base
+arm 3: accelerator base + django-graphex head
+arm 4: accelerator head + django-graphex head
