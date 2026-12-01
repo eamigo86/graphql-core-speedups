@@ -384,7 +384,7 @@ run:
 
 - **The ORM load of 5,000 persons** (Django + ORM minus Django in memory) is 154.9–205.6 ms without
   `FastExecutor` and 151.1–197.9 ms with it: the same with and without, because `FastExecutor` does not touch it.
-  That is why Django gains about 13× in memory and about 2.5× with the ORM.
+  That is why Django's sync view gains 12.91–13.67× with in-memory data but 2.43–2.57× with the ORM.
 - **django-graphex's own layer** (django-graphex minus Django + ORM) is 76.7–137.9 ms without `FastExecutor` and
   58.3–88.2 ms with it: roughly its view, resolvers and pagination over the same data and ORM work. The control
   posts through Django's test `Client` and django-graphex through `RequestFactory`, so the difference is
@@ -419,7 +419,8 @@ warm-up, same three runs). Ranges over the three runs; the percentage is the sha
 
 Reading (inference, not measured directly): with `FastExecutor`, about two thirds of django-graphex's request is
 the ORM (153.2–217.9 ms), comparable to the control's 151.1–197.9 ms ORM load. django-graphex 4.6.0 marks forward
-relations, which roughly halves its `execute` phase; what remains is 64.4–94.5 ms. The in-memory Django request with
+relations, which roughly halves its `execute` phase (96.2–165.7 → 54.3–83.5 ms in PR #22's one-runner A/B);
+what remains here is 64.4–94.5 ms. The in-memory Django request with
 `FastExecutor` is 20.2–28.0 ms in total, so most of that `execute` time is probably django-graphex's still unmarked
 list resolvers (`petSet` and its `results`) and the native walk itself, rather than the forward relations.
 `json.dumps` is 4.5–4.7 %. The next levers are therefore django-graphex's list resolvers (marking them or making
