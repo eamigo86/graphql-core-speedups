@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import pytest
@@ -82,7 +83,7 @@ def test_machine_line_with_unknown_cpu_falls_back_to_machine() -> None:
 
 def test_cpu_brand_on_linux_falls_back_to_lscpu(monkeypatch: pytest.MonkeyPatch) -> None:
     """An aarch64 ``/proc/cpuinfo`` has no ``model name``: ``lscpu`` supplies it."""
-    monkeypatch.setattr(harness.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(harness, "_read_cpuinfo", lambda: "processor\t: 0\nBogoMIPS\t: 50\n")
     monkeypatch.setattr(
         harness, "_run", lambda *cmd: "Architecture: aarch64\nModel name:   Neoverse-N1\n"
