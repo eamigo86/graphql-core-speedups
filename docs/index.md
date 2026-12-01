@@ -11,7 +11,7 @@ from graphql_core_speedups import FastExecutor
 result = execute_sync(schema, document, root_value, executor_class=FastExecutor)
 ```
 
-!!! note "Status: 0.3.0 is the current release"
+!!! note "Status: 0.3.1 is the current release"
     Tested with graphql-core **3.3.1** and **3.3.2**. 0.1.0 was synchronous only and native per
     whole object. Since 0.3.0 the library handles mixed objects, native async execution, framework
     [markers](usage/markers.md) and `is_type_of`, and calls custom resolvers from the native walk. See the

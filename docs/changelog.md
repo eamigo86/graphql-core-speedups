@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-01)
+
+A patch release: one library change (below); everything else is docs, benchmark harness, recorded results and CI.
 
 - **Walk remembers the Mapping check for several types:** the native walk now keeps the
   `isinstance(source, Mapping)` answer for each object type it meets in an execution (up to 16) instead of only
   the last one, so queries that alternate between types stop paying the Python-level check on every object.
+  In the Linux A/B of this change ([PR #22](https://github.com/eamigo86/graphql-core-speedups/pull/22), three
+  runs, `bench/results/v0.3/linux/ab-mapping-relations/`) graphql-core's large `execute_sync` with this
+  change ran 1.559–1.602× faster than `FastExecutor` without it. Results are unchanged.
 - **Docs only:** the django-graphex pages now point at django-graphex 4.5.0, which ships the markers (PR #271)
   and the middleware scoping (PR #273). The figures are unchanged: they were measured on those PR branches and
   on 4.4.0, not on the 4.5.0 package.
