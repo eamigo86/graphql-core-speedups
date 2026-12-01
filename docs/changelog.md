@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Docs only:** the django-graphex pages now point at django-graphex 4.5.0, which ships the markers (PR #271)
+  and the middleware scoping (PR #273). The figures are unchanged: they were measured on those PR branches and
+  on 4.4.0, not on the 4.5.0 package.
+
 ## 0.3.0 (2026-11-30)
 
 The first release since 0.1.0; it also contains the unpublished 0.2.0 and 0.1.1 entries below.

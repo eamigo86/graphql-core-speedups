@@ -11,7 +11,7 @@
   [marker](markers.md) lets the walk skip the call for a plain attribute read.
 - **Unmarked framework hooks.** An `is_awaitable` hook is used natively only when it carries a
   [marker](markers.md#is_awaitable-hooks). Without one the operation stays in graphql-core. Today that is
-  the case for Strawberry and for the released django-graphex 4.4.0; see
+  the case for Strawberry and for django-graphex 4.4.0 and earlier (4.5.0 ships the markers); see
   [Integrations](../integrations/index.md).
 - **Abstract return types.** A field of an interface or union type is handed to graphql-core's
   `execute_field`; the runtime object below it is native.
