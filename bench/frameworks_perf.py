@@ -917,14 +917,18 @@ def _graphex_workloads(n: int) -> dict[str, tuple[Any, str]]:
     }
 
 
-def _graphex_serve(view: Any, query: str) -> Any:
-    """POST the query to the view through ``RequestFactory``."""
+def _graphex_request(query: str) -> Any:
+    """Build the ``POST /graphql`` request of a query through ``RequestFactory``."""
     from django.test import RequestFactory
 
-    request = RequestFactory().post(
+    return RequestFactory().post(
         "/graphql", json.dumps({"query": query}), content_type="application/json"
     )
-    return view(request)
+
+
+def _graphex_serve(view: Any, query: str) -> Any:
+    """POST the query to the view."""
+    return view(_graphex_request(query))
 
 
 def django_graphex(rep: Report) -> None:
