@@ -122,7 +122,7 @@ A synchronous view is all it takes:
     ]
     ```
 
-    No native path with django-graphex 4.4.0 (0.995× large; it has no markers). django-graphex 4.5.0 ships them and needs 0.3.0 or later. The full
+    No native path with django-graphex 4.4.0 (0.995× large; it has no markers). django-graphex 4.5.0 ships them (4.6.0 is the current release) and needs 0.3.0 or later; 0.3.1 is the version measured with 4.6.0. The full
     story, including the settings and the checks, is in [django-graphex](django-graphex.md).
 
 ### Async views

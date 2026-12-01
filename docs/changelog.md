@@ -7,6 +7,10 @@
   when both specs are equal, and builds refs that predate the `abi3-py312` feature with their own default. Its
   first use measures PR #15's identity-key change on one runner: 1.022–1.031× faster on `small` (one document
   reused), 1.000–1.018× on `small-fresh`, not measurable end to end (see the 0.3 results).
+- **Per-framework tables re-measured:** every per-framework table now comes from one Linux batch of 0.3.1 with
+  django-graphex 4.6.0 from PyPI (graphql-core large `execute_sync` 30.35–33.20×; django-graphex 2.14–2.33×).
+  The previous batch (0.3.0 code with django-graphex 4.5.0) is superseded and kept in
+  `bench/results/v0.3/linux/frameworks-orm/`. Documentation only.
 
 ## 0.3.1 (2026-12-01)
 
