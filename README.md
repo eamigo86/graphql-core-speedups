@@ -3,7 +3,7 @@
 An optional Rust (PyO3) accelerator for [graphql-core](https://github.com/graphql-python/graphql-core)
 execution. Plug it in with one argument; results are graphql-core's own.
 
-> **Status: 0.3.0 is the current release.** Tested with graphql-core **3.3.1** and
+> **Status: 0.3.1 is the current release.** Tested with graphql-core **3.3.1** and
 > **3.3.2**. 0.1.0 was synchronous only and native per whole object; since 0.3.0 the library handles mixed
 > objects, native async execution, framework markers and `is_type_of`, and calls custom resolvers from the native
 > walk (see [Changelog](docs/changelog.md)). Measured results: [0.3.0](docs/v0.3/results.md) and
