@@ -441,6 +441,8 @@ django-graphex is bounded the same way: with `FastExecutor` the `orm` phase is 6
 the speed-up could not exceed the without total divided by what remains (`orm`, `json` and `other` with
 `FastExecutor`): 2.82–3.35×, against 1.92–2.35× measured.
 
+#### Verdicts
+
 - **Same verdicts as on the M3 Max.** Large responses gain 9.71–34.21× in graphql-core, Ariadne, FastAPI,
   Litestar and Django with in-memory data, and small queries in the web frameworks 0.96–1.08×, because parsing
   and validation stay in Python.
