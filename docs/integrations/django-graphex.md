@@ -5,13 +5,13 @@ models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same ran
 `FastExecutor` plugs into its views and returns identical results. Release 4.5.0 ships the
 [markers](../usage/markers.md) (PR #271) and the middleware scoping (PR #273) described below, and needs
 `graphql-core-speedups` 0.3.0 or later; 4.6.0 also marks forward foreign-key and one-to-one fields as plain reads
-(PR #278). `graphql-core-speedups` 0.3.1 is the version measured with 4.6.0 and is faster for alternating object types.
+(PR #278). `graphql-core-speedups` 0.3.1 is the version measured with the code released as 4.6.1 and is faster for alternating object types.
 
 !!! warning "Verdict: a small gain from this library; django-graphex's own scoping gains more"
     - **Install `django-graphex>=4.6.0` and `graphql-core-speedups>=0.3.1` and pass `executor_class=FastExecutor`.**
       From 4.5.0 the native path is reached when the stock middleware is scoped away for the document (or with
-      `middleware=[]`); any other middleware still disables it. The Linux figures below are from the 4.6.0
-      package; the M3 Max figures were measured on the PR branches and on 4.4.0, **not on a released package**.
+      `middleware=[]`); any other middleware still disables it. The Linux figures below are from django-graphex at `24f9081` (the code
+      released as 4.6.1); the M3 Max figures were measured on the PR branches and on 4.4.0, **not on a released package**.
     - **As 4.4.0 shipped (without the markers or the scoping): no gain.** The native path was not reached: 0.995× large,
       0.968× small, `execute_field` 2002 → 2002. Its resolvers and its `is_awaitable` hook carried no
       [markers](../usage/markers.md). Any `DJANGO_GRAPHEX["MIDDLEWARE"]` entry also disables the native path:
@@ -30,15 +30,15 @@ models on graphql-core 3.3 (it requires `graphql-core>=3.3.1,<3.4`, the same ran
       (1.11×) and 1.03× small in django-graphex's playground, and 1.67× only on the harness's model schema at its
       largest size (1.040× small). The ORM and the view dominate the request, and `FastExecutor` replaces only
       execution.
-    - **From PyPI, 4.6.0 with `middleware=[]` and the page size raised to 5,000, with `graphql-core-speedups` 0.3.1 (Linux, three GitHub-hosted runs):
-      2.14–2.33× large, 1.039–1.046× small** (`execute_field` 100,002 → 1). django-graphex pages lists by 100
+    - **django-graphex at `24f9081` (the code released as 4.6.1, installed from GitHub) with `middleware=[]` and the page size raised to 5,000, with `graphql-core-speedups` 0.3.1 (Linux, three GitHub-hosted runs):
+      1.92–2.35× large, 1.05× small** (`execute_field` 100,002 → 1). django-graphex pages lists by 100
       by default (`DEFAULT_PAGE_SIZE = 100`), so at the default the harness query returned 100 of the 5,000
       persons (`execute_field` 2002 → 1); the PR #271 figures below were measured at that default. The native path
-      saves 262.5–402.9 ms of the request, and the ORM and django-graphex's own layer are the rest.
-      A Django + ORM control that loads the same 5,000 persons gains 2.43–2.61× large, so the ORM bounds
-      both. With `FastExecutor`, about two thirds of django-graphex's request is the ORM (153.2–217.9 ms), most of the
-      rest is `execute` (64.4–94.5 ms, including django-graphex's list resolvers, which are still unmarked) and `json.dumps` is
-      4.5–4.7 % ([profile](../v0.3/results.md#where-django-graphexs-request-goes))
+      saves 251.6–384.4 ms of the request, and the ORM and django-graphex's own layer are the rest.
+      A Django + ORM control that loads the same 5,000 persons gains 2.27–2.54× large, so the ORM bounds
+      both. With `FastExecutor`, about two thirds of django-graphex's request is the ORM (148.0–182.9 ms), most of the
+      rest is `execute` (60.7–81.8 ms, including django-graphex's list resolvers, which are still unmarked) and `json.dumps` is
+      4.7–5.0 % ([profile](../v0.3/results.md#where-django-graphexs-request-goes))
     - **The gain from this library is small:** about 1.1× on large responses (1.103× on the playground), and
       nothing on small ones. Install it for large responses; the scoping shipped in 4.5.0 gains more and needs no
       library. The reason for every number is in
@@ -157,7 +157,7 @@ a diagnostic, not a recommendation.
 - Identical results.
 - With 4.5.0 and `graphql-core-speedups` 0.3.0 or later, the native path is reached when the stock middleware is
   scoped away for the document, or with `middleware=[]`; any other middleware still disables it. The M3 Max
-  figures below were measured on the PR branches, not on a released package; the Linux figures above are from 4.6.0.
+  figures below were measured on the PR branches, not on a released package; the Linux figures above are from the code released as 4.6.1 (`24f9081`).
 - No speed-up with 4.4.0: the executor is built, then falls back to graphql-core's own completion.
 - The cost of building `FastExecutor` and falling back through django-graphex's view: **not measured**. The
   only measured fallback overhead is for introspection (0.99×) and for Strawberry's own executor (1.01×);
@@ -199,8 +199,8 @@ django-graphex's page for the integration is
 ### Measured with the markers (0.3.0)
 
 These are the Apple M3 Max figures from the PR #271 branch, at django-graphex's default page size: the large query
-returned 100 of the 5,000 persons. The Linux measurement of the 4.6.0 package with the page size raised to 5,000
-(2.14–2.33× large) is [here](../v0.3/results.md#per-framework).
+returned 100 of the 5,000 persons. The Linux measurement of django-graphex at `24f9081` (the code released as 4.6.1) with the page size raised to 5,000
+(1.92–2.35× large) is [here](../v0.3/results.md#per-framework).
 
 `graphql-core-speedups` 0.3.0 with django-graphex from the markers branch (commit `f70e895`, the PR #271 that shipped in 4.5.0; not the 4.5.0 package),
 through the real `GraphQLView` with `middleware=[]`, a model schema in in-memory SQLite, timed with and without
