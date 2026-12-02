@@ -23,8 +23,8 @@ control arm. The summary table, the library cases, the commands and the limits a
 [0.3.0 results](v0.3/results.md); the recorded files are in `bench/results/v0.3/`. In short: large responses
 gain 8.331–17.275× where the native path applies, small web queries 1.015–1.056×, and Strawberry and
 django-graphex 4.4.0 gained nothing (0.968–1.014×) as shipped; on the M3 Max, django-graphex with markers (PR #271, shipped in 4.5.0, measured on the PR branch) gains 1.03–1.67×
-because the ORM and the view dominate. The current Linux batch (0.3.1 with django-graphex 4.6.0 from PyPI, page size raised to 5,000) gains
-2.14–2.33× on large for django-graphex and 2.43–2.61× for the Django + ORM control
+because the ORM and the view dominate. The current Linux batch (0.3.1 with django-graphex at `24f9081`, the code released as 4.6.1, installed from GitHub, page size raised to 5,000) gains
+1.92–2.35× on large for django-graphex and 2.27–2.54× for the Django + ORM control
 ([per framework](v0.3/results.md#per-framework)); the M3 Max figures above are kept as the 0.3.0 record. With django-graphex PR #273 (middleware scoping, shipped in 4.5.0, measured at the PR's commit) its
 playground gains 1.103× from `FastExecutor`; the scoping itself is 1.431× and is django-graphex's. The reason for each case is in
 [Why each case gains, or not](v0.3/results.md#why-each-case-gains-or-not).
@@ -80,4 +80,4 @@ The Strawberry overhead gate (1,000 people with 3 friends each, own executor aga
 show the async change; the async observations are in [Integrations](integrations/index.md). The 0.3.0
 outcomes, measured with timings, are in [0.3.0 results](v0.3/results.md): the only change from
 this table is django-graphex with its markers PR (#271, shipped in 4.5.0, measured on the PR branch), which is native (`execute_field` 2002 → 1). The Linux per-framework
-figures were later re-measured with 0.3.1 and django-graphex 4.6.0 ([per framework](v0.3/results.md#per-framework)).
+figures were later re-measured with 0.3.1 and django-graphex at `24f9081` ([per framework](v0.3/results.md#per-framework)).

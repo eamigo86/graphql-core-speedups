@@ -1,11 +1,11 @@
 # 0.3.0 — Results: real gain per framework
 
-These figures are for 0.3.0. The Linux per-framework tables below come from one batch of 0.3.1 with django-graphex 4.6.0 ([per framework](#per-framework)). The 0.1.0 figures are in [v0.1 results](../v0.1/results.md).
+These figures are for 0.3.0. The Linux per-framework tables below come from one batch of 0.3.1 with django-graphex at `24f9081`, the code released as 4.6.1 ([per framework](#per-framework)). The 0.1.0 figures are in [v0.1 results](../v0.1/results.md).
 
 **Every framework was timed with and without `FastExecutor`: large responses gain 8–17× on the M3 Max
-(9.55–33.20× on Linux with in-memory data, [per framework](#per-framework)) where the native path applies, small web queries gain
+(9.71–34.21× on Linux with in-memory data, [per framework](#per-framework)) where the native path applies, small web queries gain
 1.015–1.056×, Strawberry and django-graphex 4.4.0 gained nothing as shipped, and even with markers django-graphex
-gains only 1.03–1.67× on the M3 Max at its default page size (2.14–2.33× on large on Linux with django-graphex 4.6.0 and the page size
+gains only 1.03–1.67× on the M3 Max at its default page size (1.92–2.35× on large on Linux with django-graphex at `24f9081`, the code released as 4.6.1, and the page size
 raised to 5,000; about two thirds of its request with `FastExecutor` is the ORM, see [below](#where-django-graphexs-request-goes)), because the ORM and the view dominate. With the middleware scoping of django-graphex PR #273
 (shipped in 4.5.0, measured at the PR's commit), its playground gains 1.103× from `FastExecutor`; the larger
 part of the gain there, 1.431×, is django-graphex's own and needs no library.**
@@ -138,10 +138,10 @@ The django-graphex rows ran at its default page size (100 of the 5,000 persons).
   1.321 ms, 3.8 %. The large response has 2002 `execute_field` calls where the bare library has 95,001, so
   there is far less execution to remove. The cause: django-graphex pages lists by 100 by default
   (`DEFAULT_PAGE_SIZE = 100`), so `{ people { results {...} } }` returned 100 of the 5,000 persons.
-  **With the page size raised to 5,000 (Linux batch, django-graphex 4.6.0)** the view returns all 5,000 persons, `execute_field`
-  goes 100,002 → 1, and django-graphex gains 2.14–2.33× on large; `FastExecutor` saves 262.5–402.9 ms of the
+  **With the page size raised to 5,000 (Linux batch, django-graphex at `24f9081`)** the view returns all 5,000 persons, `execute_field`
+  goes 100,002 → 1, and django-graphex gains 1.92–2.35× on large; `FastExecutor` saves 251.6–384.4 ms of the
   request, and the ORM and django-graphex's own layer are the rest. With `FastExecutor`, about two thirds of the
-  request is the ORM, and django-graphex's own layer is 58.3–88.2 ms over a Django + ORM control
+  request is the ORM, and django-graphex's own layer is 61.5–98.3 ms over a Django + ORM control
   ([split](#where-django-graphexs-request-goes)).
   there is far less execution to remove (inference from the counts).
 - **In django-graphex's own playground, as 4.4.0 shipped it (without PR #273): no native path.**
@@ -288,60 +288,128 @@ and `headroom-large.txt` from the same runs).
 
 ### Per framework
 
-Three manual runs of the `frameworks` job of `.github/workflows/bench.yml` on `main` at `62220e9` (tag `v0.3.1`),
-clean tree, with input `graphex_spec=django-graphex==4.6.0`
-([46721406451](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46721406451),
-[46721425510](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46721425510),
-[46721445289](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46721445289)). Each run timed every
-framework one after the other on one shared 4-vCPU GitHub-hosted runner: an AMD EPYC 7763 in the first two runs
-and an AMD EPYC 9V74 in the third. This batch is the source of every Linux per-framework figure on this page and
+**With `FastExecutor`, a large in-memory response gains 9.71–34.21× depending on the framework and entry
+point; the same request through the ORM gains 2.27–2.54× (Django + ORM) and 1.92–2.35× (django-graphex); Strawberry
+as shipped gains nothing.** Small queries gain 0.96–1.08× in the web frameworks and 2.69–4.18× in the bare
+library. The tables below are one batch, printed by `bench/frameworks_tables.py` from the recorded files.
+
+Three manual runs of the `frameworks` job of `.github/workflows/bench.yml` on `main` at `6b61e3f` (clean tree;
+accelerator 0.3.1 built as the cp312-abi3 wheel)
+([46831608546](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46831608546),
+[46831619120](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46831619120),
+[46831629661](https://github.com/eamigo86/graphql-core-speedups/actions/runs/46831629661)). Each run timed every
+framework one after the other on one shared 4-vCPU GitHub-hosted runner: an AMD EPYC 9V74 in the first two runs
+and an AMD EPYC 7763 in the third. This batch is the source of every Linux per-framework figure on this page and
 in the README. The setup:
 
 - CPython 3.12.16 and graphql-core 3.3.2.
-- The 0.3.1 code built once as the cp312-abi3 wheel.
-- `bench/frameworks_perf.py` at `62220e9` with a clean tree: repeat 21, 5,000 persons.
-- The same framework versions as the M3 Max table above.
-- django-graphex is **4.6.0 from PyPI**, through the harness's model schema with `middleware=[]` and its page
-  size raised to 5,000 ([note](#graphex-page-size)).
+- Accelerator 0.3.1, built once as the cp312-abi3 wheel.
+- `bench/frameworks_perf.py` at `6b61e3f` with a clean tree: repeat 21, 5,000 persons.
+- Django 6.1.3, Ariadne 1.1.1, Litestar 2.25.0, FastAPI 0.165.0 and Strawberry 0.343.3 (the M3 Max table above
+  ran Strawberry 0.341.3).
+- django-graphex at `24f9081` (the code released as 4.6.1), installed from GitHub: its `main` after PRs #282 and
+  #283, with package metadata still reading 4.6.0. It runs through the harness's model schema with
+  `middleware=[]` and its page size raised to 5,000 ([note](#graphex-page-size)).
 - A **Django + ORM control** (`django-orm`): the same Django views as the Django case, but the root is loaded
   from the database on every request, with the same models and the same 5,000 persons as django-graphex
   (one queryset with `select_related` for four relations and a `Prefetch` for the
   pets). Every Django case uses one shared-cache in-memory SQLite.
 
-This batch supersedes the previous one (accelerator 0.3.0 code with django-graphex 4.5.0, harness commit
-`34adb72`, recorded in `bench/results/v0.3/linux/frameworks-orm/`); that batch and the batches before it are kept
-in `bench/results/v0.3/linux/` but no figure from them is used in the tables here. Two changes explain the
-difference: accelerator 0.3.1 (PR #21: the Mapping check is remembered for every object type) raises the in-memory
-large and mixed gains, and django-graphex 4.6.0 (PR #278: forward relations are marked) roughly halves its
-`execute` phase. The one-runner A/B of both PRs is in
-[PR #22](https://github.com/eamigo86/graphql-core-speedups/pull/22)
-(`bench/results/v0.3/linux/ab-mapping-relations/`); it is not re-derived here.
+This batch supersedes the previous one (django-graphex 4.6.0 from PyPI, harness at `62220e9`), which is kept
+in `bench/results/v0.3/linux/frameworks-031/`; see [the superseded batches](#earlier-batch-django-graphex-460-from-pypi).
+**This batch is not an A/B of django-graphex PRs #282 and #283.** It ran on different runners from the previous
+one, so the differences between the two batches mix the code with the machines. The effect of #282 alone was
+measured separately on one runner: about 3 % on the request and about 6 % on the ORM.
 
-Each cell is the range over the three runs. A range marked * includes a reading with an arm whose IQR is above
-10 %. Every pair answered identically before timing, and every control arm read 0.977–1.042×.
+#### How to read the tables
 
-| Framework | Data | Entry point | Large | Small | Mixed | Native |
-|-----------|------|-------------|------:|------:|------:|:------:|
-| **graphql-core** | in memory, no ORM | `execute_sync` | 30.35–33.20× | 3.89–4.11× | 11.75–11.97× | yes |
-| | | `execute` (async) | 17.55–18.40× | 2.64–3.10× | 9.43–9.58× | yes |
-| **Ariadne** | in memory, no ORM | `graphql_sync` | 24.86–29.04× | 1.058–1.063× | 10.41–10.95× | yes |
-| | | `graphql` (async) | 15.64–16.14× | 1.055–1.068× | 8.48–8.91× | yes |
-| **Strawberry**, (a) as shipped | in memory, no ORM | `execute_sync` | 0.994–1.005× | 0.998–1.007× | 0.998–1.003× | no |
-| | | `execute` (async) | 0.993–0.994× | 0.993–1.002× | 0.992–1.000× | no |
-| Strawberry, (b) markers applied by the harness: **potential, not Strawberry's current behaviour** | in memory, no ORM | `execute_sync` | 15.13–17.73× | 1.036–1.053× | 5.46–5.94× | yes |
-| | | `execute` (async) | 14.48–17.57× | 1.043–1.048× | 5.43–5.91× | yes |
-| **FastAPI** | in memory, no ORM | `def` + `graphql_sync` | 14.29–16.49×* | 1.012–1.024× | not measured | yes |
-| | | `async def` + `graphql` | 10.58–12.19× | 0.985–1.055×* | not measured | yes |
-| **Litestar** | in memory, no ORM | sync + `sync_to_thread` | 20.62–22.78× | 1.020–1.023× | not measured | yes |
-| | | async + `graphql` | 14.02–14.31× | 1.027–1.037× | not measured | yes |
-| **Django** | in memory, no ORM | sync view + `graphql_sync` | 12.91–13.67× | 1.044–1.046× | not measured | yes |
-| | | async view + `graphql` | 9.55–10.76× | 1.030–1.045× | not measured | yes |
-| **Django + ORM** (control) | ORM + in-memory SQLite | sync view + `graphql_sync` | 2.43–2.57× | 1.029–1.033× | not measured | yes |
-| | | async view + `graphql` | 2.45–2.61× | 1.026–1.047× | not measured | yes |
-| **django-graphex** 4.6.0 (PyPI), `middleware=[]`, page size raised to 5,000 ([note](#graphex-page-size)) | ORM + in-memory SQLite | `GraphQLView` | 2.14–2.33× | 1.039–1.046× | 2.12–2.32× | yes |
+- **Without / With (ms)**: the median of interleaved timings, in one process, of plain graphql-core (without)
+  and `FastExecutor` (with). Every case first checks that both give the same response.
+- **Speed-up**: without / with. A `*` marks a range that includes a reading with an arm whose IQR is above 10 %.
+- **Control**: the `FastExecutor` arm timed against itself. It is the noise floor and should read about 1.000×.
+- **IQR % without / with**: the spread of the timings (interquartile range over the median) of each arm. Above
+  10 % the arm is noisy and its speed-up is less reliable.
+- **`execute_field` without → with**: how many times graphql-core's Python `execute_field` ran. `→ 1` means the
+  native walk completed the whole response; an unchanged count means the native path was not taken.
+- **Identical**: the responses with and without `FastExecutor` were byte-identical.
+- **Each cell is the minimum–maximum over three runs on different shared 4-vCPU runners.** Absolute
+  milliseconds differ between runners (the third run's CPU is slower), so only speed-ups within one run compare;
+  the per-run table shows that.
+- **"Data"**: Django + ORM and django-graphex load the root from the database on every request; every other
+  row reads a Python object in memory.
 
-"Data" is where the root comes from: "in memory, no ORM" is a Python object; "ORM + in-memory SQLite" is
-loaded from the database on every request.
+#### Strawberry rows
+
+- **(a) As shipped: no gain and no loss** (about 1.00×; `execute_field` 95,001 → 95,001). The native path is
+  never taken. Strawberry's `is_awaitable` hook is unmarked and its basic-field resolvers are closures without a
+  [marker](../usage/markers.md); either one keeps the operation in graphql-core
+  ([Limitations](../usage/limitations.md)). The combined class falls back to graphql-core's own completion, so
+  the two arms do the same work and differ by noise (the control column).
+- **(b) Markers applied by the harness: a potential, not Strawberry's behaviour.** The harness marks the
+  basic-field closures and `optimized_is_awaitable`, which Strawberry does not do. The row shows what Strawberry
+  would get if it marked its plain reads. Nobody using Strawberry today gets it.
+
+#### Large workload (5,000 persons)
+
+| Framework | Variant (entry point) | Without (ms) | With FastExecutor (ms) | Speed-up | Control | IQR % without / with | `execute_field` without → with | Identical |
+|---|---|--:|--:|--:|--:|--:|--:|:-:|
+| graphql-core | `execute_sync` | 243.9–337.1 | 7.9–9.9 | 27.30–34.21× | 0.996–1.003× | 0.6–0.8 / 1.2–4.1 | 95,001 → 1 | yes |
+|  | `execute` (async) | 272.1–374.3 | 14.8–20.0 | 16.15–18.77× | 1.000–1.011× | 0.7–1.4 / 1.0–4.0 | 95,001 → 1 | yes |
+| Ariadne | `graphql_sync` | 248.0–350.7 | 9.0–11.6 | 27.35–30.24× | 0.998–1.009× | 0.9–1.1 / 0.8–4.6 | 95,001 → 1 | yes |
+|  | `graphql` (async) | 272.6–391.9 | 16.7–23.2 | 15.86–16.88× | 0.996–0.998× | 0.7–0.8 / 1.7–4.0 | 95,001 → 1 | yes |
+| Litestar | sync + `sync_to_thread` | 249.3–348.6 | 12.2–15.1 | 20.47–23.03× | 0.996–1.004× | 0.6–1.7 / 1.5–2.7 | 95,001 → 1 | yes |
+|  | async | 276.3–381.7 | 19.6–26.2 | 13.80–14.58× | 0.980–1.001× | 0.8–1.3 / 0.6–4.6 | 95,001 → 1 | yes |
+| FastAPI | `def` + `graphql_sync` | 261.0–356.0 | 17.3–22.4 | 11.80–16.86×* | 0.993–1.007× | 0.7–1.3 / 2.0–10.8 | 95,001 → 1 | yes |
+|  | `async def` | 285.0–396.4 | 25.7–34.0 | 9.71–11.67× | 0.985–0.999× | 0.7–1.0 / 1.9–5.9 | 95,001 → 1 | yes |
+| Django in memory | sync view | 258.6–356.9 | 19.4–24.1 | 13.28–14.82×* | 1.002–1.006× | 0.6–1.5 / 0.9–17.0 | 95,001 → 1 | yes |
+|  | async view | 282.7–400.8 | 27.2–36.2 | 10.29–11.08× | 0.997–1.015× | 0.8–1.0 / 1.0–7.9 | 95,001 → 1 | yes |
+| Django + ORM (control) | sync view | 420.7–559.5 | 175.1–224.3 | 2.36–2.49× | 0.992–1.005× | 1.2–2.1 / 4.4–5.1 | 95,001 → 1 | yes |
+|  | async view | 443.7–600.0 | 183.9–236.1 | 2.27–2.54× | 0.988–1.007× | 2.3–4.9 / 3.3–7.6 | 95,001 → 1 | yes |
+| Strawberry (a) as shipped | `execute_sync` | 259.7–375.7 | 259.7–381.5 | 0.98–1.00× | 0.996–1.001× | 0.7–1.1 / 0.7–1.0 | 95,001 → 95,001 | yes |
+|  | `execute` (async) | 260.6–376.3 | 260.7–384.5 | 0.98–1.00× | 1.002–1.003× | 1.1–1.2 / 0.7–0.8 | 95,001 → 95,001 | yes |
+| Strawberry (b) markers applied by the harness | `execute_sync` | 261.2–369.2 | 15.9–21.9 | 14.49–16.86× | 1.000–1.011× | 0.6–0.8 / 0.8–6.1 | 95,001 → 1 | yes |
+|  | `execute` (async) | 262.4–374.8 | 16.7–24.1 | 14.66–15.69×* | 0.999–1.055× | 0.8–1.3 / 6.8–12.3 | 95,001 → 1 | yes |
+| django-graphex | `GraphQLView` | 493.4–670.3 | 241.7–285.8 | 1.92–2.35×* | 0.985–0.999× | 2.5–4.7 / 5.3–12.7 | 100,002 → 1 | yes |
+
+#### Small workload (one person, 17 fields)
+
+Sync / async in one cell. Parsing and validation stay in Python, so the web frameworks gain little.
+
+| Framework | Variant | Without (ms) | With (ms) | Speed-up | `execute_field` |
+|---|---|--:|--:|--:|--:|
+| graphql-core | `execute_sync` / `execute` (async) | 0.070–0.108 / 0.084–0.139 | 0.017–0.027 / 0.027–0.052 | 3.96–4.18× / 2.69–3.15× | 17 → 1 |
+| Ariadne | `graphql_sync` / `graphql` (async) | 0.951–1.354 / 0.992–1.397 | 0.897–1.278 / 0.938–1.315 | 1.06× / 1.05–1.06× | 17 → 1 |
+| Litestar | sync + `sync_to_thread` / async | 1.775–2.350 / 1.696–2.264 | 1.735–2.300 / 1.644–2.207 | 1.02× / 1.03× | 17 → 1 |
+| FastAPI | `def` + `graphql_sync` / `async def` | 2.326–3.415 / 2.097–3.082 | 2.271–3.198 / 2.022–2.996 | 1.02–1.07× / 0.96–1.08×* | 17 → 1 |
+| Django in memory | sync view / async view | 1.148–1.558 / 1.454–1.984 | 1.095–1.488 / 1.397–1.927 | 1.05× / 1.03–1.04× | 17 → 1 |
+| Django + ORM (control) | sync view / async view | 1.806–2.374 / 2.125–2.910 | 1.747–2.299 / 2.060–2.837 | 1.03× / 1.03× | 17 → 1 |
+| Strawberry (a) as shipped | `execute_sync` / `execute` (async) | 1.012–1.435 / 1.045–1.447 | 1.017–1.426 / 1.051–1.456 | 0.99–1.01× / 0.99× | 17 → 17 |
+| Strawberry (b) markers applied by the harness | `execute_sync` / `execute` (async) | 1.017–1.430 / 1.053–1.459 | 0.966–1.356 / 1.008–1.394 | 1.04–1.05× / 1.04–1.05× | 17 → 1 |
+| django-graphex | `GraphQLView` | 2.133–2.775 | 2.037–2.630 | 1.05× | 21 → 1 |
+
+#### Mixed workload (large with a custom resolver on `name`)
+
+A custom resolver on `Person.name` and `Pet.name` is called from Python on every object. Only the frameworks
+that measure it are listed.
+
+| Framework | Variant | Without (ms) | With (ms) | Speed-up | `execute_field` |
+|---|---|--:|--:|--:|--:|
+| graphql-core | `execute_sync` / `execute` (async) | 242.5–336.8 / 270.0–369.0 | 20.3–26.4 / 27.8–37.4 | 11.84–12.77× / 9.53–9.94× | 95,001 → 1 |
+| Ariadne | `graphql_sync` / `graphql` (async) | 246.6–349.6 / 271.3–392.1 | 23.9–33.3 / 31.5–44.3 | 9.60–10.51× / 7.95–8.86× | 95,001 → 1 |
+| Strawberry (a) as shipped | `execute_sync` / `execute` (async) | 284.7–419.7 / 279.6–413.9 | 280.2–421.7 / 283.6–432.7 | 1.00–1.02× / 0.96–0.99× | 95,001 → 95,001 |
+| Strawberry (b) markers applied by the harness | `execute_sync` / `execute` (async) | 283.8–422.4 / 281.3–417.0 | 53.4–75.9 / 52.6–72.9 | 5.28–5.57× / 5.29–5.72× | 95,001 → 1 |
+| django-graphex | `GraphQLView` | 502.1–676.0 | 247.6–290.4 | 1.99–2.33×* | 100,002 → 1 |
+
+#### Per run, large
+
+Medians in ms, without → with `FastExecutor`, per run (the first two on an AMD EPYC 9V74, the third on an AMD
+EPYC 7763):
+
+| Run | CPU | django-graphex without → with (speed-up, with-arm IQR) | Django + ORM (sync view) | Django in memory (sync view) | graphql-core `execute_sync` |
+|---|---|--:|--:|--:|--:|
+| 46831608546 | AMD EPYC 9V74 | 493.4 → 241.7 (2.04×, IQR 9.7 %) | 420.7 → 178.0 (2.36×) | 258.9 → 19.4 (13.37×) | 246.2 → 9.0 (27.30×) |
+| 46831619120 | AMD EPYC 9V74 | 526.1 → 273.5 (1.92×, IQR 12.7 %) | 424.5 → 175.1 (2.42×) | 258.6 → 19.5 (13.28×) | 243.9 → 7.9 (30.73×) |
+| 46831629661 | AMD EPYC 7763 | 670.3 → 285.8 (2.35×, IQR 5.3 %) | 559.5 → 224.3 (2.49×) | 356.9 → 24.1 (14.82×) | 337.1 → 9.9 (34.21×) |
 
 <a id="graphex-page-size"></a>
 **django-graphex page size.** The harness raises django-graphex's `DEFAULT_PAGE_SIZE` from 100 to 5,000 so
@@ -351,57 +419,58 @@ returns 100 rows per page. At the default, an earlier batch (see
 default resolver read the pets as a list, the harness's Pet relation is named `pet_set`, so the django-graphex
 query reads `petSet { results { name type } }` instead of `pets { ... }` (the same work, only the field name).
 
-Sources: `bench/results/v0.3/linux/frameworks-031/run-*/` (one `.txt` and one `.json` per framework, plus
-`graphex-profile.{txt,json}` and `machine.txt`).
+Sources: `bench/results/v0.3/linux/frameworks-graphex-24f9081/run-*/` (one `.txt` and one `.json` per framework,
+plus `graphex-profile.{txt,json}` and `machine.txt`), and `bench/results/v0.3/linux/run-*/` for the
+`bench.compare` files of the same three runs. Reprint every table with:
 
-- **Same verdicts as on the M3 Max.** Large responses gain 9.55–33.20× in graphql-core, Ariadne, FastAPI,
-  Litestar and Django with in-memory data. Small queries in Ariadne and the web frameworks gain 0.985–1.068×
-  (FastAPI, 0.985–1.055×, is the lowest and noisiest), because parsing and validation stay in Python.
-- **Strawberry as shipped is within noise**: 0.992–1.007× across large, small and mixed, because it does not
-  reach the native path (`native` is no).
-- **django-graphex 4.6.0 reaches the native path from PyPI**: `execute_field` drops from 100,002 to 1 on large.
-  It gains 2.14–2.33× large and 1.039–1.046× small. The large median falls from 715.1, 705.7 and 492.1 ms to
-  314.1, 302.8 and 229.6 ms.
-- **Django + ORM gains 2.43–2.61× on large, django-graphex 2.14–2.33×: both are bounded by the ORM.** The same
-  Django views gain 9.55–13.67× when the data is in memory (large medians in the next section).
+```bash
+uv run python -m bench.frameworks_tables bench/results/v0.3/linux/frameworks-graphex-24f9081
+```
+
+#### Why the ORM rows gain 2–2.5× and not 10–34×
+
+`FastExecutor` only speeds up execution: walking the result and completing fields. Loading 5,000 persons with
+their relations through Django's ORM (SQL, model instantiation, prefetch) costs the same with and without it.
+That fixed cost stays in the denominator (Amdahl's law): Django + ORM's large request (sync view) goes from
+420.7–559.5 ms to 175.1–224.3 ms instead of to the 19.4–24.1 ms of the same view with in-memory data.
+
+- ORM load of 5,000 persons (Django + ORM minus Django in memory, sync view): 161.7–202.6 ms without, 155.7–200.2 ms with.
+
+django-graphex is bounded the same way: with `FastExecutor` the `orm` phase is 63.7–66.2 % of its request
+([profile](#where-django-graphexs-request-goes)). As arithmetic on measured figures, even with zero execute time
+the speed-up could not exceed the without total divided by what remains (`orm`, `json` and `other` with
+`FastExecutor`): 2.82–3.35×, against 1.92–2.35× measured.
+
+#### Verdicts
+
+- **Same verdicts as on the M3 Max.** Large responses gain 9.71–34.21× in graphql-core, Ariadne, FastAPI,
+  Litestar and Django with in-memory data, and small queries in the web frameworks 0.96–1.08×, because parsing
+  and validation stay in Python.
+- **django-graphex reaches the native path** with `middleware=[]`: `execute_field` drops from 100,002 to 1 on
+  large. It gains 1.92–2.35× large, 1.05× small and 1.99–2.33× mixed.
 - **Graphene** is not compatible with graphql-core 3.3 and is not timed.
 
 ### Where django-graphex's request goes
 
-**Django + ORM against Django in memory.** Large medians per run (AMD EPYC 7763, AMD EPYC 7763, AMD EPYC 9V74),
-without `FastExecutor` → with it, in ms:
+The per-run medians are in the [table above](#per-run-large). From the sync views, per run:
 
-| Case | Run 1 | Run 2 | Run 3 |
-|------|------:|------:|------:|
-| django-graphex | 715.1 → 314.1 | 705.7 → 302.8 | 492.1 → 229.6 |
-| Django + ORM, sync view | 577.2 → 225.9 | 568.0 → 221.2 | 415.4 → 171.2 |
-| Django + ORM, async view | 624.8 → 241.5 | 602.4 → 231.0 | 442.1 → 180.6 |
-| Django in memory, sync view | 371.5 → 28.0 | 373.1 → 27.3 | 260.5 → 20.2 |
-| Django in memory, async view | 410.6 → 39.6 | 410.0 → 38.1 | 290.4 → 30.4 |
+- django-graphex layer (django-graphex minus Django + ORM, sync view): 72.7–110.7 ms without, 61.5–98.3 ms with.
+- `FastExecutor` saves 251.6–384.4 ms of django-graphex's request and 242.6–335.3 ms of Django + ORM's (sync view).
 
-`execute_field` goes 100,002 → 1 for django-graphex and 95,001 → 1 for the Django cases. From the sync views, per
-run:
-
-- **The ORM load of 5,000 persons** (Django + ORM minus Django in memory) is 154.9–205.6 ms without
-  `FastExecutor` and 151.1–197.9 ms with it: the same with and without, because `FastExecutor` does not touch it.
-  That is why Django's sync view gains 12.91–13.67× with in-memory data but 2.43–2.57× with the ORM.
-- **django-graphex's own layer** (django-graphex minus Django + ORM) is 76.7–137.9 ms without `FastExecutor` and
-  58.3–88.2 ms with it: roughly its view, resolvers and pagination over the same data and ORM work. The control
-  posts through Django's test `Client` and django-graphex through `RequestFactory`, so the difference is
-  indicative, not exact.
-- **`FastExecutor` saves 262.5–402.9 ms** of django-graphex's request and 244.1–351.3 ms of the control's.
+The control posts through Django's test `Client` and django-graphex through `RequestFactory`, so the layer is
+indicative, not exact. `execute_field` goes 100,002 → 1 for django-graphex and 95,001 → 1 for the Django cases.
 
 **Profile of one django-graphex large request** (`bench/graphex_profile.py`, 5,000 persons, repeat 11 after one
 warm-up, same three runs). Ranges over the three runs; the percentage is the share of the instrumented total.
 
-| Phase | Without FastExecutor, ms | Without, % | With FastExecutor, ms | With, % |
-|-------|-------------------------:|-----------:|----------------------:|--------:|
-| `orm` | 154.3–213.6 | 29.4–31.7 | 153.2–217.9 | 64.7–67.4 |
-| `execute` | 321.7–496.9 | 66.1–68.3 | 64.4–94.5 | 28.3–28.9 |
-| `json` | 11.3–15.8 | 2.1–2.3 | 10.3–15.5 | 4.5–4.7 |
-| `other` | 2.0–5.7 | 0.4–0.8 | 2.3–5.9 | 1.0–1.8 |
-| `parse`, `validate` | 0 calls | | 0 calls | |
-| **instrumented total** | 486.7–727.1 | 100 | 227.4–331.9 | 100 |
+| Phase | Without FastExecutor (ms) | Without (%) | With FastExecutor (ms) | With (%) |
+|---|--:|--:|--:|--:|
+| `orm` | 150.4–186.0 | 27.6–32.1 | 148.0–182.9 | 63.7–66.2 |
+| `parse+validate` | 0 calls |  | 0 calls |  |
+| `execute` | 321.9–470.9 | 65.6–69.9 | 60.7–81.8 | 25.4–28.5 |
+| `json` | 12.2–15.0 | 2.2–2.6 | 10.9–14.1 | 4.7–5.0 |
+| `other` | 2.6–4.5 | 0.5–0.8 | 2.6–3.8 | 1.1–1.6 |
+| **total, timers off** | 486.3–671.5 | | 223.5–285.2 | |
 
 - **Method.** One django-graphex `large` request is split into phases that exclude each other, using
   `perf_counter_ns` stack timers: `orm` is the QuerySet evaluation (`_fetch_all`, `count`, `exists`: SQL, model
@@ -412,20 +481,26 @@ warm-up, same three runs). Ranges over the three runs; the percentage is the sha
 - **Resolvers are not timed separately.** Wrapping django-graphex's unmarked resolvers changed its own work (the
   `orm` phase went from 4 queryset evaluations per request to 10,004, about +70 ms in both arms), so the
   django-graphex layer is read from the `django-orm` control instead.
-- **Timer inflation** (instrumented over uninstrumented median, interleaved) is 0.995–1.015×, and the
+- **Timer inflation** (instrumented over uninstrumented median, interleaved) is 0.991–1.035×, and the
   `execute_field` counts are unchanged by the timers.
 - **`orm` is 4 queryset evaluations per request.** Locally (not on Linux), Django's query capture showed 2 SQL
   statements: the people with their four relations joined, and the pets through a window query.
 
 Reading (inference, not measured directly): with `FastExecutor`, about two thirds of django-graphex's request is
-the ORM (153.2–217.9 ms), comparable to the control's 151.1–197.9 ms ORM load. django-graphex 4.6.0 marks forward
-relations, which roughly halves its `execute` phase (96.2–165.7 → 54.3–83.5 ms in PR #22's one-runner A/B);
-what remains here is 64.4–94.5 ms. The in-memory Django request with
-`FastExecutor` is 20.2–28.0 ms in total, so most of that `execute` time is probably django-graphex's still unmarked
-list resolvers (`petSet` and its `results`) and the native walk itself, rather than the forward relations.
-`json.dumps` is 4.5–4.7 %. The next levers are therefore django-graphex's list resolvers (marking them or making
-them native-readable), then the ORM's model instantiation; a faster JSON encoder or JSON-bytes output would save at
-most the 10.3–15.5 ms of `json`.
+the ORM (148.0–182.9 ms), comparable to the control's 155.7–200.2 ms ORM load. What remains of `execute`
+(60.7–81.8 ms) is more than the 19.4–24.1 ms of the in-memory Django request, so part of it is probably
+django-graphex's still unmarked list resolvers (`petSet` and its `results`) rather than the native walk. The next
+levers are therefore those resolvers, then the ORM's model instantiation; a faster JSON encoder or JSON-bytes
+output would save at most the 10.9–14.1 ms of `json`.
+
+### Earlier batch: django-graphex 4.6.0 from PyPI
+
+Superseded, kept. Runs 46721406451, 46721425510 and 46721445289 of the same job on `main` at `62220e9` (tag
+`v0.3.1`) with input `graphex_spec=django-graphex==4.6.0` (an AMD EPYC 7763 in the first two runs, an AMD EPYC
+9V74 in the third), recorded in `bench/results/v0.3/linux/frameworks-031/`. It read graphql-core `execute_sync`
+30.35–33.20× large, Django + ORM (sync view) 2.43–2.57× and django-graphex 4.6.0 2.14–2.33× (the ORM load
+154.9–205.6 ms without and 151.1–197.9 ms with `FastExecutor`). These readings are history: the tables above
+are the figures of this page. Reprint that batch with the same script and its directory.
 
 ### Earlier batch, default page size
 
@@ -434,7 +509,7 @@ An earlier batch (runs 46541179745, 46541190745 and 46541201571, harness commit 
 100 of the 5,000 persons (`execute_field` 2,002 → 1), and django-graphex read 1.564–1.660× large, 1.034–1.041×
 small and 1.564–1.638× mixed. It is a different batch, with different machines, and its other rows are not
 used here; the table above comes from one batch only. The 34adb72 batch (accelerator 0.3.0 code with
-django-graphex 4.5.0) is superseded by the batch above and kept in `bench/results/v0.3/linux/frameworks-orm/`.
+django-graphex 4.5.0) is superseded by the batches above and kept in `bench/results/v0.3/linux/frameworks-orm/`.
 
 ## How it was measured
 
@@ -442,7 +517,7 @@ django-graphex 4.5.0) is superseded by the batch above and kept in `bench/result
   `FastExecutor` are identical (formatted data and errors, or the decoded HTTP bodies), and exits non-zero
   otherwise. It then times both interleaved in one process, with the case data frozen by `gc.freeze()`,
   `--repeat 21`, and a **control arm** (the `FastExecutor` call against itself), which should read 1.000×; the
-  recorded controls are 0.977–1.038×.
+  recorded controls are 0.967–1.056× in the Linux batch (129 readings, all with identical responses).
 - **One process per framework**, each in its own `uv` environment. Async variants share one event loop for the
   whole process. Web frameworks go through their test clients; django-graphex through the real `GraphQLView`
   with `RequestFactory`, `middleware=[]` and in-memory SQLite. `large` is 5,000 persons, `small` one person
@@ -458,13 +533,14 @@ django-graphex 4.5.0) is superseded by the batch above and kept in `bench/result
   graphql-core 3.3.2, graphql-core-speedups 0.3.0, GC enabled, 1 warm-up + 21 interleaved rounds, medians. It
   was recorded by django-graphex's benchmark, not by `bench/frameworks_perf.py`, and is not rerun here.
 - **Linux per-framework runs:** the `frameworks` job of `.github/workflows/bench.yml`, dispatched by hand three
-  times on `main` at `62220e9` (tag `v0.3.1`, clean tree) with input `graphex_spec=django-graphex==4.6.0` (runs
-  46721406451, 46721425510, 46721445289). It builds the wheel once (`uv build --wheel` with `MATURIN_PEP517_ARGS` selecting
+  times on `main` at `6b61e3f` (clean tree) with input `graphex_spec` set to django-graphex at commit
+  `24f9081e91f5c4c9fa91dd585f41f468763d90d9`, installed from GitHub (runs 46831608546, 46831619120, 46831629661;
+  the superseded batch of 4.6.0 from PyPI is described [above](#earlier-batch-django-graphex-460-from-pypi)). It builds the wheel once (`uv build --wheel` with `MATURIN_PEP517_ARGS` selecting
   `abi3-py312`) and runs each framework as `uv run --no-project --python 3.12 --with dist/*.whl [--with
   <framework>] python -I bench/frameworks_perf.py --only <name> --out-dir bench-out`, including `--only
   django-orm`. It then runs the django-graphex profile:
   `uv run --no-project -q --python 3.12 --with dist/*.whl --with "$GRAPHEX_SPEC" python -I bench/graphex_profile.py --out-dir bench-out`.
-  The artifacts were downloaded unchanged into `bench/results/v0.3/linux/frameworks-031/run-<id>/`. The harness
+  The artifacts were downloaded unchanged into `bench/results/v0.3/linux/frameworks-graphex-24f9081/run-<id>/` (and the `bench-linux` artifacts of the same runs into `bench/results/v0.3/linux/run-<id>/`). The harness
   configures django-graphex with `DJANGO_GRAPHEX={"DEFAULT_PAGE_SIZE": <number of persons>}` (5,000).
 - **Commands** (repo root; the script and log of the run live outside the repository):
 
@@ -509,8 +585,8 @@ git -C /Users/eamigo/Documents/Work/django-graphex worktree remove --force \
   `optimized_is_awaitable`; Strawberry does not, and nothing is promised from its maintainers.
 - **The PR #271 and PR #273 figures were not measured on a released package.** The markers (PR #271, branch
   `feat/speedups-markers`, commit `f70e895`) and the middleware scoping (PR #273) shipped in 4.5.0, but every
-  marker and scoping figure comes from the PR branches; the 4.4.0 rows are 4.4.0 from PyPI. Only the Linux
-  django-graphex row is a released package (4.6.0 from PyPI).
+  marker and scoping figure comes from the PR branches; the 4.4.0 rows are 4.4.0 from PyPI. The Linux
+  django-graphex row is the code released as 4.6.1 (commit `24f9081`), installed from GitHub, not from PyPI.
 - **django-graphex PR #273 figures are from one playground** on one machine, GC
   enabled, not the harness.
 - **Graphene** is not compatible and was not timed.
